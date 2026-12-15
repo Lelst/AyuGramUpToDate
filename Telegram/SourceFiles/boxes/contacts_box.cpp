@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "base/qt/qt_key_modifiers.h"
 #include "boxes/peer_list_controllers.h"
+#include "data/data_changes.h"
 #include "data/data_user.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
@@ -29,7 +30,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QPainter>
 
 // AyuGram includes
+#include "ayu/ayu_settings.h"
 #include "styles/style_ayu_icons.h"
+#include "styles/style_ayu_styles.h"
 
 
 namespace {
@@ -43,6 +46,9 @@ public:
 
 	void setSelected(bool selected, anim::type animated);
 
+	[[nodiscard]] const style::PeerListItem &computeSt(
+		const style::PeerListItem &st) const override;
+
 	void paintUserpicOverlay(
 		QPainter &p,
 		const style::PeerListItem &st,
@@ -50,19 +56,15 @@ public:
 		int y,
 		int outerWidth) override;
 
-	QSize rightActionSize() const override;
-	QMargins rightActionMargins() const override;
-	bool rightActionDisabled() const override;
-	void rightActionPaint(
+	void elementsPaint(
 		QPainter &p,
-		int x,
-		int y,
 		int outerWidth,
 		bool selected,
-		bool actionSelected) override;
+		int selectedElement) override;
 
 private:
 	[[nodiscard]] bool isMutualContact() const;
+	[[nodiscard]] bool showMutualIndicator() const;
 
 	const Fn<bool()> _selecting;
 	Ui::RoundCheckbox _check;
@@ -85,6 +87,13 @@ void SelectableContactRow::setSelected(
 	_check.setChecked(selected, animated);
 }
 
+const style::PeerListItem &SelectableContactRow::computeSt(
+		const style::PeerListItem &st) const {
+	return showMutualIndicator()
+		? st::ayuContactsWithStoriesMutualItem
+		: PeerListRow::computeSt(st);
+}
+
 void SelectableContactRow::paintUserpicOverlay(
 		QPainter &p,
 		const style::PeerListItem &st,
@@ -100,47 +109,34 @@ void SelectableContactRow::paintUserpicOverlay(
 	_check.paint(p, x + shift, y + shift, outerWidth);
 }
 
-QSize SelectableContactRow::rightActionSize() const {
-	return isMutualContact()
-		? st::ayuContactsMutualIcon.size()
-		: QSize();
-}
-
-QMargins SelectableContactRow::rightActionMargins() const {
-	const auto size = rightActionSize();
-	if (size.isEmpty()) {
-		return QMargins();
-	}
-	const auto right = st::contactsWithStories.item.photoPosition.x();
-	return QMargins(
-		right,
-		(st::contactsWithStories.item.height - size.height()) / 2,
-		right,
-		0);
-}
-
-bool SelectableContactRow::rightActionDisabled() const {
-	return false;
-}
-
-void SelectableContactRow::rightActionPaint(
+void SelectableContactRow::elementsPaint(
 		QPainter &p,
-		int x,
-		int y,
 		int outerWidth,
 		bool selected,
-		bool actionSelected) {
-	if (!isMutualContact()) {
+		int selectedElement) {
+	PeerListRow::elementsPaint(p, outerWidth, selected, selectedElement);
+	if (!showMutualIndicator()) {
 		return;
 	}
-	(selected || actionSelected
-		? st::ayuContactsMutualIconOver
-		: st::ayuContactsMutualIcon).paint(p, x, y, outerWidth);
+	const auto &st = st::contactsWithStories.item;
+	const auto &icon = selected
+		? st::ayuContactsMutualSmileIconOver
+		: st::ayuContactsMutualSmileIcon;
+	const auto x = st.photoPosition.x()
+		+ st.photoSize
+		+ st::ayuContactsMutualSmileSkip;
+	const auto y = (st.height - icon.height()) / 2;
+	icon.paint(p, x, y, outerWidth);
 }
 
 bool SelectableContactRow::isMutualContact() const {
 	const auto user = peer()->asUser();
 	return user && (user->flags() & UserDataFlag::MutualContact);
+}
+
+bool SelectableContactRow::showMutualIndicator() const {
+	return AyuSettings::getInstance().showMutualContactIndicator()
+		&& isMutualContact();
 }
 
 class ContactsListController final
@@ -155,7 +151,6 @@ public:
 
 	void rowClicked(not_null<PeerListRow*> row) override;
 	void rowMiddleClicked(not_null<PeerListRow*> row) override;
-	void rowRightActionClicked(not_null<PeerListRow*> row) override;
 	base::unique_qptr<Ui::PopupMenu> rowContextMenu(
 		QWidget *parent,
 		not_null<PeerListRow*> row) override;
@@ -168,6 +163,7 @@ public:
 	void deleteSelected();
 
 protected:
+	void prepareViewHook() override;
 	std::unique_ptr<PeerListRow> createRow(
 		not_null<UserData*> user) override;
 
@@ -218,6 +214,24 @@ bool ContactsListController::Selectable(not_null<PeerListRow*> row) {
 	return user && user->isContact();
 }
 
+void ContactsListController::prepareViewHook() {
+	ContactsBoxController::prepareViewHook();
+
+	AyuSettings::getInstance().showMutualContactIndicatorChanges(
+	) | rpl::on_next([=] {
+		delegate()->peerListRefreshRows();
+	}, lifetime());
+
+	session().changes().peerUpdates(
+		Data::PeerUpdate::Flag::IsContact
+	) | rpl::on_next([=](const Data::PeerUpdate &update) {
+		if (const auto row = delegate()->peerListFindRow(
+				update.peer->id.value)) {
+			delegate()->peerListUpdateRow(row);
+		}
+	}, lifetime());
+}
+
 std::unique_ptr<PeerListRow> ContactsListController::createRow(
 		not_null<UserData*> user) {
 	if (user->isSelf()) {
@@ -248,15 +262,6 @@ void ContactsListController::rowClicked(not_null<PeerListRow*> row) {
 
 void ContactsListController::rowMiddleClicked(not_null<PeerListRow*> row) {
 	_wheelClicks.fire(row->peer());
-}
-
-void ContactsListController::rowRightActionClicked(
-		not_null<PeerListRow*> row) {
-	const auto user = row->peer()->asUser();
-	if (user && (user->flags() & UserDataFlag::MutualContact)) {
-		delegate()->peerListUiShow()->showToast(
-			tr::ayu_MutualContactInfo(tr::now));
-	}
 }
 
 base::unique_qptr<Ui::PopupMenu> ContactsListController::rowContextMenu(

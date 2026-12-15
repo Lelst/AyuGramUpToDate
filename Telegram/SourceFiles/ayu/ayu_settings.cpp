@@ -645,6 +645,12 @@ void AyuSettings::setHidePremiumStatuses(bool val) {
 	save();
 }
 
+void AyuSettings::setShowMutualContactIndicator(bool val) {
+	if (_showMutualContactIndicator.current() == val) return;
+	_showMutualContactIndicator = val;
+	save();
+}
+
 void AyuSettings::setShowOnlyAddedEmojisAndStickers(bool val) {
 	if (_showOnlyAddedEmojisAndStickers.current() == val) return;
 	_showOnlyAddedEmojisAndStickers = val;
@@ -1167,6 +1173,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"disableStories", s._disableStories.current()},
 		{"disableCustomBackgrounds", s._disableCustomBackgrounds.current()},
 		{"hidePremiumStatuses", s._hidePremiumStatuses.current()},
+		{"showMutualContactIndicator", s._showMutualContactIndicator.current()},
 		{"showOnlyAddedEmojisAndStickers", s._showOnlyAddedEmojisAndStickers.current()},
 		{"collapseSimilarChannels", s._collapseSimilarChannels.current()},
 		{"hideSimilarChannels", s._hideSimilarChannels.current()},
@@ -1283,6 +1290,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._disableStories = ValueOr(j, "disableStories", defaults._disableStories.current());
 	s._disableCustomBackgrounds = ValueOr(j, "disableCustomBackgrounds", defaults._disableCustomBackgrounds.current());
 	s._hidePremiumStatuses = ValueOr(j, "hidePremiumStatuses", defaults._hidePremiumStatuses.current());
+	s._showMutualContactIndicator = ValueOr(j, "showMutualContactIndicator", defaults._showMutualContactIndicator.current());
 	s._showOnlyAddedEmojisAndStickers = ValueOr(j, "showOnlyAddedEmojisAndStickers", defaults._showOnlyAddedEmojisAndStickers.current());
 	s._collapseSimilarChannels = ValueOr(j, "collapseSimilarChannels", defaults._collapseSimilarChannels.current());
 	s._hideSimilarChannels = ValueOr(j, "hideSimilarChannels", defaults._hideSimilarChannels.current());

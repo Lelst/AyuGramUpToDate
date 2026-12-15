@@ -23,6 +23,8 @@ ayuToBeginningMenuIcon: icon {{ "ayu/to_beginning", menuIconColor }};
 ayuRepeatMenuIcon: icon {{ "ayu/repeat", menuIconColor }};
 ayuContactsMutualIcon: icon {{ "ayu/contacts_mutual", contactsStatusFg }};
 ayuContactsMutualIconOver: icon {{ "ayu/contacts_mutual", contactsStatusFgOver }};
+ayuContactsMutualSmileIcon: icon {{ "ayu/contacts_mutual_smile", contactsStatusFg }};
+ayuContactsMutualSmileIconOver: icon {{ "ayu/contacts_mutual_smile", contactsStatusFgOver }};
 
 messageFieldAttachIcon: icon {{ "ayu/message_field/attach", menuIconColor }};
 messageFieldCommandsIcon: icon {{ "ayu/message_field/commands", menuIconColor }};
