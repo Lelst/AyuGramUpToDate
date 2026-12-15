@@ -28,7 +28,7 @@
 #include "ui/widgets/scroll_area.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
-#include "ui/painter.h"
+#include <QtGui/QPainter>
 #include "ui/ui_utility.h"
 #include "window/window_session_controller.h"
 
@@ -566,7 +566,7 @@ int Rows::countAvailableWidth() const {
 }
 
 void Rows::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto clip = e->rect();
 

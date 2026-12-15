@@ -14,7 +14,7 @@
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "main/main_session.h"
-#include "ui/painter.h"
+#include <QtGui/QPainter>
 #include "window/window_session_controller.h"
 
 #include "styles/style_menu_icons.h"
@@ -50,7 +50,7 @@ PaintRoundImageCallback PerDialogFiltersListRow::generatePaintUserpicCallback(
 		return PeerListRow::generatePaintUserpicCallback(forceRound);
 	}
 
-	return [=](Painter &p, int x, int y, int outerWidth, int size) {
+	return [=](QPainter &p, int x, int y, int outerWidth, int size) {
 		auto userpic = Ui::EmptyUserpic(
 			Ui::EmptyUserpic::UserpicColor(realId % 7),
 			u"U"_q); // U - Unknown

@@ -8,7 +8,7 @@
 
 #include "ayu/features/message_shot/message_shot.h"
 #include "ayu/utils/telegram_helpers.h"
-#include "ui/painter.h"
+#include <QtGui/QPainter>
 
 #include "styles/style_ayu_styles.h"
 #include "styles/style_chat.h"
@@ -132,7 +132,7 @@ void ImageView::setBackground(Fn<QImage(QSize)> render) {
 }
 
 void ImageView::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	if (!renderBackground) {
 		p.fillRect(

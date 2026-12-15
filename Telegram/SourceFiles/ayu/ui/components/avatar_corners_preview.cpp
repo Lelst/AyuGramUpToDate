@@ -14,7 +14,7 @@
 #include "main/main_session.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/empty_userpic.h"
-#include "ui/painter.h"
+#include <QtGui/QPainter>
 #include "ui/userpic_view.h"
 #include "window/window_session_controller.h"
 #include "window/window_session_controller_link_info.h"
@@ -50,7 +50,7 @@ AvatarCornersPreview::AvatarCornersPreview(
 }
 
 void AvatarCornersPreview::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto &row = st::defaultDialogRow;
 	const auto photoSize = row.photoSize;

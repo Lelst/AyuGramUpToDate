@@ -62,7 +62,7 @@
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/inactive_press.h"
-#include "ui/painter.h"
+#include <QtGui/QPainter>
 #include "ui/ui_utility.h"
 #include "window/window_adaptive.h"
 #include "window/window_peer_menu.h"
@@ -1021,7 +1021,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 
 	const auto guard = gsl::finally([&] { _userpicsCache.clear(); });
 
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto clip = e->rect();
 	auto context = _controller->preparePaintContext({
@@ -1164,7 +1164,7 @@ bool InnerWidget::myView(not_null<const Element*> view) const {
 		&& (view->delegate().get() == this);
 }
 
-void InnerWidget::paintEmpty(Painter &p, not_null<const Ui::ChatStyle*> st) {
+void InnerWidget::paintEmpty(QPainter &p, not_null<const Ui::ChatStyle*> st) {
 	const auto &padding = st::historyAdminLogEmptyPadding;
 	const auto rectWidth = st::historyAdminLogEmptyWidth;
 	const auto innerWidth = rectWidth - padding.left() - padding.right();
@@ -2198,7 +2198,9 @@ void InnerWidget::mouseActionStart(
 					_selectedTextSelection = _mouseActionItem->selectionFromStates(
 						_mouseTextAnchor,
 						dragState,
-						HistoryView::MouseTextSelectType(_mouseSelectType));
+						HistoryView::MouseTextSelectType(
+							_mouseSelectType,
+							_mouseTextAnchor));
 					_mouseAction = MouseAction::Selecting;
 					repaintItem(_mouseActionItem);
 				}
@@ -2412,7 +2414,9 @@ void InnerWidget::updateSelected() {
 				_selectedTextSelection = _mouseActionItem->selectionFromStates(
 					_mouseTextAnchor,
 					dragState,
-					HistoryView::MouseTextSelectType(_mouseSelectType));
+					HistoryView::MouseTextSelectType(
+						_mouseSelectType,
+						_mouseTextAnchor));
 				repaintItem(_mouseActionItem);
 				if (!_wasSelectedText && !_selectedTextSelection.empty()) {
 					_wasSelectedText = true;
