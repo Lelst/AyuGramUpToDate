@@ -7,6 +7,7 @@
 #include "ayu/ui/settings/settings_ayu.h"
 
 #include "lang_auto.h"
+#include "ayu/archive/ayu_archive_box.h"
 #include "ayu/ui/settings/ayu_builder.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
 #include "ayu/ui/settings/settings_main.h"
@@ -685,6 +686,25 @@ void BuildSpyEssentials(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.getter = &AyuSettings::saveForBots,
 		.setter = &AyuSettings::setSaveForBots,
 	});
+
+	ayu.addSectionDivider();
+
+	const auto controller = builder.controller();
+	builder.addButton({
+		.id = u"ayu/clearArchiveByChat"_q,
+		.title = tr::ayu_ArchiveClearByChat(),
+		.st = &st::settingsButtonNoIcon,
+		.label = controller
+			? AyuArchive::ArchiveSummaryLabel(&controller->session())
+			: rpl::single(QString()),
+		.onClick = [=] {
+			if (controller) {
+				AyuArchive::ShowClearArchiveByPeerBox(controller);
+			}
+		},
+	});
+	builder.addSkip();
+	builder.addDividerText(tr::ayu_ArchiveStorageAbout());
 }
 
 void BuildOther(SectionBuilder &builder, AyuSectionBuilder &ayu) {
@@ -718,7 +738,7 @@ const auto kMeta = BuildHelper({
 	builder.addSkip();
 	BuildSpyEssentials(builder, ayu);
 
-	ayu.addSectionDivider();
+	builder.addSkip();
 	BuildOther(builder, ayu);
 	builder.addSkip();
 });

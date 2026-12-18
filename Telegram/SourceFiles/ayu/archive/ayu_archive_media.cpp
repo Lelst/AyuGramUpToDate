@@ -1,0 +1,1191 @@
+// This is the source code of AyuGram for Desktop.
+//
+// We do not and cannot prevent the use of our code,
+// but be respectful and credit the original author.
+//
+// Copyright @Radolyn, 2026
+#include "ayu/archive/ayu_archive_media.h"
+
+#include "ayu/archive/ayu_archive.h"
+#include "ayu/utils/telegram_helpers.h"
+#include "base/timer.h"
+#include "base/unixtime.h"
+#include "core/file_location.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
+#include "data/data_file_origin.h"
+#include "data/data_media_types.h"
+#include "data/data_photo.h"
+#include "data/data_photo_media.h"
+#include "data/data_session.h"
+#include "data/data_streaming.h"
+#include "history/history.h"
+#include "history/history_item.h"
+#include "history/history_item_components.h"
+#include "lang_auto.h"
+#include "main/main_session.h"
+#include "media/streaming/media_streaming_reader.h"
+#include "storage/cache/storage_cache_database.h"
+#include "storage/file_download.h"
+#include "storage/file_download_mtproto.h"
+#include "storage/streamed_file_downloader.h"
+#include "ui/image/image.h"
+#include "ui/image/image_location_factory.h"
+#include "ui/image/image_prepare.h"
+#include "ui/text/text_utilities.h"
+
+#include <crl/crl_async.h>
+#include <crl/crl_on_main.h>
+#include <QtCore/QBuffer>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QMimeDatabase>
+
+#include <map>
+#include <memory>
+
+namespace AyuArchiveMedia {
+namespace {
+
+constexpr auto kMaxAutoCloudBytes = int64(50) * 1024 * 1024;
+constexpr auto kPhotoWaitTimeout = crl::time(60) * 1000;
+constexpr auto kMaxThumbSide = 320;
+
+struct ActiveCapture {
+	ID recordId = 0;
+	ID userId = 0;
+	ID dialogId = 0;
+	uint64 generation = 0;
+	QString tempPath;
+	QString finalRelPath;
+	std::unique_ptr<FileLoader> loader;
+	std::shared_ptr<Data::PhotoMedia> photoView;
+	std::shared_ptr<Data::DocumentMedia> documentView;
+	std::unique_ptr<base::Timer> timeout;
+	rpl::lifetime lifetime;
+};
+
+std::map<ID, std::unique_ptr<ActiveCapture>> gActiveCaptures;
+
+void RemoveTempFile(const QString &path) {
+	if (!path.isEmpty() && QFile::exists(path)) {
+		QFile::remove(path);
+	}
+}
+
+void CleanupCapture(ID recordId) {
+	const auto it = gActiveCaptures.find(recordId);
+	if (it == gActiveCaptures.end()) {
+		return;
+	}
+	const auto entry = std::move(it->second);
+	gActiveCaptures.erase(it);
+	if (entry->timeout) {
+		entry->timeout->cancel();
+	}
+	if (entry->loader) {
+		entry->loader->cancel();
+		entry->loader = nullptr;
+	}
+	RemoveTempFile(entry->tempPath);
+}
+
+[[nodiscard]] bool IsCaptureStillValid(ID recordId, uint64 generation) {
+	if (generation != AyuArchive::generation()) {
+		return false;
+	}
+	const auto it = gActiveCaptures.find(recordId);
+	return (it != gActiveCaptures.end())
+		&& (it->second->generation == generation);
+}
+
+[[nodiscard]] QByteArray EncodeJpeg(const QImage &image, int quality = 90) {
+	if (image.isNull()) {
+		return {};
+	}
+	auto bytes = QByteArray();
+	auto buffer = QBuffer(&bytes);
+	buffer.open(QIODevice::WriteOnly);
+	if (!image.save(&buffer, "JPG", quality)) {
+		return {};
+	}
+	return bytes;
+}
+
+[[nodiscard]] QString SafeExtension(
+		const QString &fileName,
+		const QString &mimeType,
+		AyuArchive::MediaKind kind) {
+	auto ext = QFileInfo(fileName).suffix().toLower();
+	if (ext.isEmpty() || ext.size() > 10) {
+		const auto mime = QMimeDatabase().mimeTypeForName(mimeType);
+		if (mime.isValid()) {
+			ext = mime.preferredSuffix().toLower();
+		}
+	}
+	if (ext.isEmpty()) {
+		switch (kind) {
+		case AyuArchive::MediaKind::Photo: ext = u"jpg"_q; break;
+		case AyuArchive::MediaKind::Video:
+		case AyuArchive::MediaKind::VideoNote:
+		case AyuArchive::MediaKind::Animation: ext = u"mp4"_q; break;
+		case AyuArchive::MediaKind::Voice: ext = u"ogg"_q; break;
+		case AyuArchive::MediaKind::Sticker: ext = u"webp"_q; break;
+		case AyuArchive::MediaKind::Audio: ext = u"mp3"_q; break;
+		default: ext = u"bin"_q; break;
+		}
+	}
+	auto cleaned = QString();
+	for (const auto ch : ext) {
+		if (ch.isLetterOrNumber()) {
+			cleaned.append(ch);
+		}
+	}
+	return cleaned.isEmpty() ? u"bin"_q : cleaned;
+}
+
+[[nodiscard]] QString WriteBytesAtomic(
+		const QString &absTargetPath,
+		const QByteArray &bytes) {
+	if (bytes.isEmpty() || absTargetPath.isEmpty()) {
+		return {};
+	}
+	const auto dir = QFileInfo(absTargetPath).absolutePath();
+	if (!QDir().mkpath(dir)) {
+		return {};
+	}
+	const auto tempPath = absTargetPath + u".part"_q;
+	QFile::remove(tempPath);
+	auto file = QFile(tempPath);
+	if (!file.open(QIODevice::WriteOnly)
+		|| file.write(bytes) != bytes.size()
+		|| !file.flush()) {
+		file.close();
+		QFile::remove(tempPath);
+		return {};
+	}
+	file.close();
+	QFile::remove(absTargetPath);
+	if (!QFile::rename(tempPath, absTargetPath)) {
+		QFile::remove(tempPath);
+		return {};
+	}
+	return absTargetPath;
+}
+
+[[nodiscard]] QString CopyFileAtomic(
+		const QString &sourcePath,
+		const QString &absTargetPath) {
+	if (sourcePath.isEmpty() || absTargetPath.isEmpty()) {
+		return {};
+	}
+	const auto info = QFileInfo(sourcePath);
+	if (!info.exists() || !info.isFile() || info.size() <= 0) {
+		return {};
+	}
+	const auto dir = QFileInfo(absTargetPath).absolutePath();
+	if (!QDir().mkpath(dir)) {
+		return {};
+	}
+	const auto tempPath = absTargetPath + u".part"_q;
+	QFile::remove(tempPath);
+	if (!QFile::copy(sourcePath, tempPath)) {
+		QFile::remove(tempPath);
+		return {};
+	}
+	QFile::remove(absTargetPath);
+	if (!QFile::rename(tempPath, absTargetPath)) {
+		QFile::remove(tempPath);
+		return {};
+	}
+	return absTargetPath;
+}
+
+void SaveBytesAsync(
+		ID recordId,
+		uint64 generation,
+		const QString &relPath,
+		const QByteArray &bytes,
+		bool isThumb,
+		bool finishCapture) {
+	if (bytes.isEmpty() || generation != AyuArchive::generation()) {
+		if (finishCapture) {
+			CleanupCapture(recordId);
+		}
+		return;
+	}
+	const auto absPath = AyuArchive::absolutePath(relPath);
+	const auto byteSize = int64(bytes.size());
+	crl::async([=] {
+		if (generation != AyuArchive::generation()) {
+			return;
+		}
+		const auto saved = WriteBytesAtomic(absPath, bytes);
+		if (saved.isEmpty()) {
+			crl::on_main([=] {
+				if (finishCapture) {
+					CleanupCapture(recordId);
+				}
+			});
+			return;
+		}
+		if (isThumb) {
+			AyuArchive::updateMediaPaths(
+				recordId,
+				generation,
+				QString(),
+				0,
+				relPath);
+		} else {
+			AyuArchive::updateMediaPaths(
+				recordId,
+				generation,
+				relPath,
+				byteSize,
+				QString());
+		}
+		if (finishCapture) {
+			crl::on_main([=] {
+				CleanupCapture(recordId);
+			});
+		}
+	});
+}
+
+void CopyFileAsync(
+		ID recordId,
+		uint64 generation,
+		const QString &sourcePath,
+		const QString &relPath,
+		bool finishCapture) {
+	if (sourcePath.isEmpty() || generation != AyuArchive::generation()) {
+		if (finishCapture) {
+			CleanupCapture(recordId);
+		}
+		return;
+	}
+	const auto absPath = AyuArchive::absolutePath(relPath);
+	crl::async([=] {
+		if (generation != AyuArchive::generation()) {
+			return;
+		}
+		const auto saved = CopyFileAtomic(sourcePath, absPath);
+		if (!saved.isEmpty()) {
+			const auto size = QFileInfo(saved).size();
+			AyuArchive::updateMediaPaths(
+				recordId,
+				generation,
+				relPath,
+				size,
+				QString());
+		}
+		if (finishCapture) {
+			crl::on_main([=] {
+				CleanupCapture(recordId);
+			});
+		}
+	});
+}
+
+void SaveThumbFromImage(
+		ID recordId,
+		uint64 generation,
+		ID userId,
+		ID dialogId,
+		Image *image) {
+	if (!image || image->isNull()) {
+		return;
+	}
+	const auto bytes = EncodeJpeg(image->original(), 82);
+	if (bytes.isEmpty()) {
+		return;
+	}
+	const auto relPath = AyuArchive::relativeMediaPath(
+		userId,
+		dialogId,
+		u"t_%1.jpg"_q.arg(recordId));
+	SaveBytesAsync(recordId, generation, relPath, bytes, true, false);
+}
+
+void CapturePhoto(
+		ID recordId,
+		uint64 generation,
+		ID userId,
+		ID dialogId,
+		not_null<HistoryItem*> item,
+		not_null<PhotoData*> photo) {
+	const auto relPath = AyuArchive::relativeMediaPath(
+		userId,
+		dialogId,
+		u"m_%1.jpg"_q.arg(recordId));
+	const auto thumbRelPath = AyuArchive::relativeMediaPath(
+		userId,
+		dialogId,
+		u"t_%1.jpg"_q.arg(recordId));
+
+	auto view = photo->activeMediaView();
+	if (view) {
+		if (const auto thumb = view->image(Data::PhotoSize::Thumbnail)) {
+			SaveThumbFromImage(recordId, generation, userId, dialogId, thumb);
+		} else if (const auto small = view->image(Data::PhotoSize::Small)) {
+			SaveThumbFromImage(recordId, generation, userId, dialogId, small);
+		} else if (const auto inlineThumb = view->thumbnailInline()) {
+			SaveThumbFromImage(
+				recordId,
+				generation,
+				userId,
+				dialogId,
+				inlineThumb);
+		}
+		const auto bytes = view->imageBytes(Data::PhotoSize::Large);
+		if (!bytes.isEmpty()) {
+			SaveBytesAsync(recordId, generation, relPath, bytes, false, false);
+			return;
+		}
+		if (const auto large = view->image(Data::PhotoSize::Large)) {
+			const auto encoded = EncodeJpeg(large->original(), 92);
+			if (!encoded.isEmpty()) {
+				SaveBytesAsync(
+					recordId,
+					generation,
+					relPath,
+					encoded,
+					false,
+					false);
+				return;
+			}
+		}
+	}
+
+	const auto &fileLoc = photo->location(true);
+	if (!fileLoc.isEmpty() && fileLoc.accessEnable()) {
+		const auto sourcePath = fileLoc.name();
+		fileLoc.accessDisable();
+		if (!sourcePath.isEmpty()) {
+			CopyFileAsync(recordId, generation, sourcePath, relPath, false);
+			return;
+		}
+	}
+
+	const auto session = &item->history()->session();
+	const auto origin = Data::FileOrigin(item->fullId());
+	const auto cacheKey = photo->location(Data::PhotoSize::Large).file().cacheKey();
+	auto capture = std::make_unique<ActiveCapture>();
+	capture->recordId = recordId;
+	capture->userId = userId;
+	capture->dialogId = dialogId;
+	capture->generation = generation;
+	capture->finalRelPath = relPath;
+	capture->photoView = view ? view : photo->createMediaView();
+	capture->timeout = std::make_unique<base::Timer>([=] {
+		CleanupCapture(recordId);
+	});
+	capture->timeout->callOnce(kPhotoWaitTimeout);
+
+	const auto rawPhoto = photo.get();
+	const auto startCloudLoad = [=] {
+		if (!IsCaptureStillValid(recordId, generation)) {
+			return;
+		}
+		const auto it = gActiveCaptures.find(recordId);
+		if (it == gActiveCaptures.end()) {
+			return;
+		}
+		const auto activeView = it->second->photoView;
+		if (!activeView) {
+			CleanupCapture(recordId);
+			return;
+		}
+		activeView->wanted(Data::PhotoSize::Large, origin);
+		if (activeView->loaded()) {
+			auto bytes = activeView->imageBytes(Data::PhotoSize::Large);
+			if (bytes.isEmpty()) {
+				if (const auto img = activeView->image(Data::PhotoSize::Large)) {
+					bytes = EncodeJpeg(img->original(), 92);
+				}
+			}
+			if (!bytes.isEmpty()) {
+				SaveBytesAsync(
+					recordId,
+					generation,
+					relPath,
+					bytes,
+					false,
+					true);
+				return;
+			}
+		}
+		session->downloaderTaskFinished(
+		) | rpl::on_next([=] {
+			if (!IsCaptureStillValid(recordId, generation)) {
+				return;
+			}
+			const auto found = gActiveCaptures.find(recordId);
+			if (found == gActiveCaptures.end()) {
+				return;
+			}
+			const auto v = found->second->photoView;
+			if (!v) {
+				CleanupCapture(recordId);
+				return;
+			}
+			if (!v->loaded()) {
+				if (const auto thumb = v->image(Data::PhotoSize::Thumbnail)) {
+					SaveThumbFromImage(
+						recordId,
+						generation,
+						userId,
+						dialogId,
+						thumb);
+				}
+				return;
+			}
+			auto bytes = v->imageBytes(Data::PhotoSize::Large);
+			if (bytes.isEmpty()) {
+				if (const auto img = v->image(Data::PhotoSize::Large)) {
+					bytes = EncodeJpeg(img->original(), 92);
+				}
+			}
+			if (!bytes.isEmpty()) {
+				SaveBytesAsync(
+					recordId,
+					generation,
+					relPath,
+					bytes,
+					false,
+					true);
+			} else {
+				CleanupCapture(recordId);
+			}
+		}, it->second->lifetime);
+	};
+
+	gActiveCaptures.emplace(recordId, std::move(capture));
+
+	if (cacheKey.valid()) {
+		photo->owner().cache().get(
+			cacheKey,
+			crl::guard(session, [=](QByteArray &&bytes) {
+				if (!IsCaptureStillValid(recordId, generation)) {
+					return;
+				}
+				if (!bytes.isEmpty()) {
+					SaveBytesAsync(
+						recordId,
+						generation,
+						relPath,
+						bytes,
+						false,
+						true);
+					return;
+				}
+				if (!rawPhoto->isNull()) {
+					startCloudLoad();
+				} else {
+					CleanupCapture(recordId);
+				}
+			}));
+	} else {
+		const auto thumbKey = photo->location(
+			Data::PhotoSize::Thumbnail).file().cacheKey();
+		if (thumbKey.valid()) {
+			photo->owner().cache().get(
+				thumbKey,
+				crl::guard(session, [=](QByteArray &&bytes) {
+					if (!bytes.isEmpty()
+						&& generation == AyuArchive::generation()) {
+						SaveBytesAsync(
+							recordId,
+							generation,
+							thumbRelPath,
+							bytes,
+							true,
+							false);
+					}
+				}));
+		}
+		if (!rawPhoto->isNull()) {
+			startCloudLoad();
+		} else {
+			CleanupCapture(recordId);
+		}
+	}
+}
+
+void FinalizeTempFile(
+		ID recordId,
+		uint64 generation,
+		const QString &tempPath,
+		const QString &relPath) {
+	if (generation != AyuArchive::generation()) {
+		RemoveTempFile(tempPath);
+		CleanupCapture(recordId);
+		return;
+	}
+	const auto absTarget = AyuArchive::absolutePath(relPath);
+	crl::async([=] {
+		auto savedSize = int64(0);
+		if (generation != AyuArchive::generation()) {
+			RemoveTempFile(tempPath);
+		} else {
+			const auto dir = QFileInfo(absTarget).absolutePath();
+			QDir().mkpath(dir);
+			QFile::remove(absTarget);
+			if (QFile::rename(tempPath, absTarget)) {
+				savedSize = QFileInfo(absTarget).size();
+				AyuArchive::updateMediaPaths(
+					recordId,
+					generation,
+					relPath,
+					savedSize,
+					QString());
+			} else {
+				RemoveTempFile(tempPath);
+			}
+		}
+		crl::on_main([=] {
+			CleanupCapture(recordId);
+		});
+	});
+}
+
+void CaptureDocumentThumbnail(
+		ID recordId,
+		uint64 generation,
+		ID userId,
+		ID dialogId,
+		not_null<Main::Session*> session,
+		not_null<DocumentData*> document,
+		Data::DocumentMedia *activeView) {
+	if (activeView) {
+		if (const auto good = activeView->goodThumbnail()) {
+			SaveThumbFromImage(recordId, generation, userId, dialogId, good);
+			return;
+		}
+		if (const auto thumb = activeView->thumbnail()) {
+			SaveThumbFromImage(recordId, generation, userId, dialogId, thumb);
+			return;
+		}
+		if (const auto inlineThumb = activeView->thumbnailInline()) {
+			SaveThumbFromImage(
+				recordId,
+				generation,
+				userId,
+				dialogId,
+				inlineThumb);
+			return;
+		}
+	}
+	const auto thumbKey = document->thumbnailLocation().file().cacheKey();
+	if (thumbKey.valid()) {
+		const auto thumbRelPath = AyuArchive::relativeMediaPath(
+			userId,
+			dialogId,
+			u"t_%1.jpg"_q.arg(recordId));
+		document->owner().cache().get(
+			thumbKey,
+			crl::guard(session, [=](QByteArray &&bytes) {
+				if (!bytes.isEmpty()
+					&& generation == AyuArchive::generation()) {
+					SaveBytesAsync(
+						recordId,
+						generation,
+						thumbRelPath,
+						bytes,
+						true,
+						false);
+				}
+			}));
+	}
+}
+
+void CaptureDocument(
+		ID recordId,
+		uint64 generation,
+		ID userId,
+		ID dialogId,
+		not_null<HistoryItem*> item,
+		not_null<DocumentData*> document,
+		const AyuArchive::MediaMeta &meta,
+		bool forceCloudDownload) {
+	const auto session = &item->history()->session();
+	const auto origin = Data::FileOrigin(item->fullId());
+	const auto ext = SafeExtension(meta.fileName, meta.mimeType, meta.kind);
+	const auto relPath = AyuArchive::relativeMediaPath(
+		userId,
+		dialogId,
+		u"m_%1.%2"_q.arg(recordId).arg(ext));
+	const auto absPath = AyuArchive::absolutePath(relPath);
+	const auto tempPath = absPath + u".part"_q;
+
+	auto view = document->activeMediaView();
+	CaptureDocumentThumbnail(
+		recordId,
+		generation,
+		userId,
+		dialogId,
+		session,
+		document,
+		view.get());
+
+	const auto &loc = document->location(true);
+	if (!loc.isEmpty() && !loc.inMediaCache() && loc.accessEnable()) {
+		const auto sourcePath = loc.name();
+		loc.accessDisable();
+		if (!sourcePath.isEmpty()) {
+			CopyFileAsync(recordId, generation, sourcePath, relPath, false);
+			return;
+		}
+	}
+
+	if (view && !view->bytes().isEmpty()) {
+		SaveBytesAsync(
+			recordId,
+			generation,
+			relPath,
+			view->bytes(),
+			false,
+			false);
+		return;
+	}
+
+	const auto allowCloud = forceCloudDownload
+		|| (document->size > 0 && document->size <= kMaxAutoCloudBytes);
+	const auto docSize = document->size;
+	const auto docId = document->id;
+	const auto docCacheKey = document->cacheKey();
+	const auto docLocationType = document->locationType();
+	const auto docCacheTag = document->cacheTag();
+	const auto docRemoteLocation = document->videoPreloadLocation();
+	const auto hasRemote = document->hasRemoteLocation();
+
+	auto capture = std::make_unique<ActiveCapture>();
+	capture->recordId = recordId;
+	capture->userId = userId;
+	capture->dialogId = dialogId;
+	capture->generation = generation;
+	capture->tempPath = tempPath;
+	capture->finalRelPath = relPath;
+	capture->documentView = view ? view : document->createMediaView();
+	gActiveCaptures.emplace(recordId, std::move(capture));
+
+	const auto startCloudLoader = [=] {
+		if (!IsCaptureStillValid(recordId, generation)) {
+			return;
+		}
+		if (!allowCloud || !hasRemote || docSize <= 0) {
+			CleanupCapture(recordId);
+			return;
+		}
+		const auto it = gActiveCaptures.find(recordId);
+		if (it == gActiveCaptures.end()) {
+			return;
+		}
+		QDir().mkpath(QFileInfo(absPath).absolutePath());
+		RemoveTempFile(tempPath);
+		auto loader = std::make_unique<mtpFileLoader>(
+			session,
+			docRemoteLocation,
+			origin,
+			docLocationType,
+			tempPath,
+			docSize,
+			docSize,
+			LoadToFileOnly,
+			LoadFromCloudOrLocal,
+			false,
+			docCacheTag);
+		const auto rawLoader = loader.get();
+		it->second->loader = std::move(loader);
+		rawLoader->updates(
+		) | rpl::on_next_error_done([] {
+		}, [=](FileLoader::Error) {
+			crl::on_main(session, [=] {
+				CleanupCapture(recordId);
+			});
+		}, [=] {
+			crl::on_main(session, [=] {
+				FinalizeTempFile(recordId, generation, tempPath, relPath);
+			});
+		}, it->second->lifetime);
+		rawLoader->start();
+	};
+
+	const auto tryStreamingCache = [=] {
+		if (!IsCaptureStillValid(recordId, generation)) {
+			return;
+		}
+		const auto it = gActiveCaptures.find(recordId);
+		if (it == gActiveCaptures.end()) {
+			return;
+		}
+		const auto activeView = it->second->documentView;
+		const auto docPtr = activeView ? activeView->owner().get() : nullptr;
+		if (!docPtr) {
+			startCloudLoader();
+			return;
+		}
+		auto reader = docPtr->owner().streaming().sharedReader(
+			docPtr,
+			origin,
+			true);
+		if (!reader || !reader->fullInCache()) {
+			startCloudLoader();
+			return;
+		}
+		QDir().mkpath(QFileInfo(absPath).absolutePath());
+		RemoveTempFile(tempPath);
+		auto loader = std::make_unique<Storage::StreamedFileDownloader>(
+			session,
+			docId,
+			docPtr->getDC(),
+			origin,
+			docCacheKey,
+			std::nullopt,
+			std::move(reader),
+			tempPath,
+			docSize,
+			docLocationType,
+			LoadToFileOnly,
+			LoadFromLocalOnly,
+			false,
+			docCacheTag);
+		const auto rawLoader = loader.get();
+		it->second->loader = std::move(loader);
+		rawLoader->updates(
+		) | rpl::on_next_error_done([] {
+		}, [=](FileLoader::Error) {
+			crl::on_main(session, [=] {
+				startCloudLoader();
+			});
+		}, [=] {
+			crl::on_main(session, [=] {
+				FinalizeTempFile(recordId, generation, tempPath, relPath);
+			});
+		}, it->second->lifetime);
+		rawLoader->start();
+	};
+
+	if (docCacheKey.valid()) {
+		document->owner().cache().get(
+			docCacheKey,
+			crl::guard(session, [=](QByteArray &&bytes) {
+				if (!IsCaptureStillValid(recordId, generation)) {
+					return;
+				}
+				if (!bytes.isEmpty()) {
+					SaveBytesAsync(
+						recordId,
+						generation,
+						relPath,
+						bytes,
+						false,
+						true);
+					return;
+				}
+				tryStreamingCache();
+			}));
+	} else {
+		tryStreamingCache();
+	}
+}
+
+[[nodiscard]] QByteArray ReadAllFile(const QString &absPath) {
+	if (absPath.isEmpty()) {
+		return {};
+	}
+	auto file = QFile(absPath);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	return file.readAll();
+}
+
+[[nodiscard]] ImageWithLocation LoadThumbFromPath(const QString &absPath) {
+	const auto bytes = ReadAllFile(absPath);
+	if (bytes.isEmpty()) {
+		return {};
+	}
+	auto image = Images::Read({ .content = bytes }).image;
+	if (image.isNull()) {
+		return {};
+	}
+	if (image.width() > kMaxThumbSide || image.height() > kMaxThumbSide) {
+		image = image.scaled(
+			kMaxThumbSide,
+			kMaxThumbSide,
+			Qt::KeepAspectRatio,
+			Qt::SmoothTransformation);
+	}
+	return Images::FromImageInMemory(image, "JPG", QByteArray());
+}
+
+[[nodiscard]] PhotoData *CreateLocalPhotoFromPath(
+		not_null<History*> history,
+		uint64 syntheticId,
+		TimeId date,
+		const QString &absPath) {
+	const auto bytes = ReadAllFile(absPath);
+	if (bytes.isEmpty()) {
+		return nullptr;
+	}
+	const auto image = Images::Read({ .content = bytes }).image;
+	if (image.isNull()) {
+		return nullptr;
+	}
+	const auto large = Images::FromImageInMemory(image, "JPG", bytes);
+	auto thumbImage = image;
+	if (thumbImage.width() > kMaxThumbSide
+		|| thumbImage.height() > kMaxThumbSide) {
+		thumbImage = thumbImage.scaled(
+			kMaxThumbSide,
+			kMaxThumbSide,
+			Qt::KeepAspectRatio,
+			Qt::SmoothTransformation);
+	}
+	const auto thumb = Images::FromImageInMemory(
+		thumbImage,
+		"JPG",
+		QByteArray());
+	return history->owner().photo(
+		PhotoId(syntheticId),
+		0,
+		QByteArray(),
+		date,
+		0,
+		false,
+		QByteArray(),
+		thumb,
+		thumb,
+		large,
+		ImageWithLocation{},
+		ImageWithLocation{},
+		0);
+}
+
+[[nodiscard]] QString FallbackLabelForMedia(const AyuArchive::MediaMeta &meta) {
+	switch (meta.kind) {
+	case AyuArchive::MediaKind::Photo:
+		return tr::ayu_ArchiveMediaFallbackPhoto(tr::now);
+	case AyuArchive::MediaKind::Video:
+		return meta.fileName.isEmpty()
+			? tr::ayu_ArchiveMediaFallbackVideo(tr::now)
+			: tr::ayu_ArchiveMediaFallbackVideo(tr::now)
+				+ u": "_q
+				+ meta.fileName;
+	case AyuArchive::MediaKind::Voice:
+		return tr::ayu_ArchiveMediaFallbackVoice(tr::now);
+	case AyuArchive::MediaKind::VideoNote:
+		return tr::ayu_ArchiveMediaFallbackVideoNote(tr::now);
+	case AyuArchive::MediaKind::Animation:
+		return tr::ayu_ArchiveMediaFallbackAnimation(tr::now);
+	case AyuArchive::MediaKind::Sticker:
+		return meta.stickerAlt.isEmpty()
+			? tr::ayu_ArchiveMediaFallbackSticker(tr::now)
+			: tr::ayu_ArchiveMediaFallbackSticker(tr::now)
+				+ u" "_q
+				+ meta.stickerAlt;
+	case AyuArchive::MediaKind::Audio:
+		return meta.fileName.isEmpty()
+			? tr::ayu_ArchiveMediaFallbackAudio(tr::now)
+			: tr::ayu_ArchiveMediaFallbackAudio(tr::now)
+				+ u": "_q
+				+ meta.fileName;
+	case AyuArchive::MediaKind::Document:
+		return meta.fileName.isEmpty()
+			? tr::ayu_ArchiveMediaFallbackDocument(tr::now)
+			: tr::ayu_ArchiveMediaFallbackDocument(tr::now)
+				+ u": "_q
+				+ meta.fileName;
+	default:
+		return {};
+	}
+}
+
+void AppendTag(QString &target, const QString &tag) {
+	if (tag.isEmpty()) {
+		return;
+	}
+	if (!target.isEmpty()) {
+		target += u" · "_q;
+	}
+	target += tag;
+}
+
+} // namespace
+
+void captureItemMedia(
+		ID recordId,
+		uint64 generation,
+		not_null<HistoryItem*> item,
+		bool forceCloudDownload) {
+	if (recordId <= 0 || generation != AyuArchive::generation()) {
+		return;
+	}
+	const auto media = item->media();
+	if (!media) {
+		return;
+	}
+	CleanupCapture(recordId);
+
+	const auto userId = ID(
+		item->history()->session().userId().bare & PeerId::kChatTypeMask);
+	const auto dialogId = getDialogIdFromPeer(item->history()->peer);
+	if (const auto photo = media->photo()) {
+		CapturePhoto(recordId, generation, userId, dialogId, item, photo);
+	} else if (const auto document = media->document()) {
+		const auto meta = AyuArchive::ExtractMediaMeta(item);
+		CaptureDocument(
+			recordId,
+			generation,
+			userId,
+			dialogId,
+			item,
+			document,
+			meta,
+			forceCloudDownload);
+	}
+}
+
+void cancelForDialog(ID userId, ID dialogId) {
+	auto toCancel = std::vector<ID>();
+	for (const auto &[id, entry] : gActiveCaptures) {
+		if (entry->userId == userId && entry->dialogId == dialogId) {
+			toCancel.push_back(id);
+		}
+	}
+	for (const auto id : toCancel) {
+		CleanupCapture(id);
+	}
+}
+
+void cancelAll() {
+	auto toCancel = std::vector<ID>();
+	toCancel.reserve(gActiveCaptures.size());
+	for (const auto &[id, entry] : gActiveCaptures) {
+		toCancel.push_back(id);
+	}
+	for (const auto id : toCancel) {
+		CleanupCapture(id);
+	}
+}
+
+HistoryItem *buildArchivedHistoryItem(
+		not_null<History*> history,
+		const AyuMessageBase &message,
+		PeerData *from,
+		TimeId date,
+		TextWithEntities &textAndEntities) {
+	const auto meta = AyuArchive::DeserializeMediaMeta(
+		message.documentSerialized);
+	if (meta.kind == AyuArchive::MediaKind::None) {
+		return nullptr;
+	}
+
+	const auto absMediaPath = AyuArchive::absolutePath(
+		QString::fromStdString(message.mediaPath));
+	const auto absThumbPath = AyuArchive::absolutePath(
+		QString::fromStdString(message.hqThumbPath));
+	const auto hasMediaFile = !absMediaPath.isEmpty()
+		&& QFileInfo::exists(absMediaPath)
+		&& (QFileInfo(absMediaPath).size() > 0);
+	const auto hasThumbFile = !absThumbPath.isEmpty()
+		&& QFileInfo::exists(absThumbPath)
+		&& (QFileInfo(absThumbPath).size() > 0);
+
+	const auto mediaDate = TimeId(message.date
+		? message.date
+		: (date ? date : base::unixtime::now()));
+	const auto syntheticId = AyuArchive::syntheticMediaId(
+		message.fakeId ? message.fakeId : message.messageId);
+
+	auto postAuthor = !message.postAuthor.empty()
+		? QString::fromStdString(message.postAuthor)
+		: from
+		? QString()
+		: u"unknown user: %1"_q.arg(message.fromId);
+	if (meta.isViewOnce) {
+		AppendTag(postAuthor, tr::ayu_ArchiveViewOnceTag(tr::now));
+	} else if (meta.ttlSeconds > 0) {
+		AppendTag(
+			postAuthor,
+			tr::ayu_ArchiveSelfDestructTag(
+				tr::now,
+				lt_count,
+				meta.ttlSeconds));
+	}
+
+	auto flags = MessageFlags(MessageFlag::AdminLogEntry);
+	if (from) {
+		flags |= MessageFlag::HasFromId;
+	}
+	if (!postAuthor.isEmpty()) {
+		flags |= MessageFlag::HasPostAuthor;
+	}
+
+	if (meta.kind == AyuArchive::MediaKind::Photo) {
+		const auto path = hasMediaFile
+			? absMediaPath
+			: (hasThumbFile ? absThumbPath : QString());
+		if (const auto photo = CreateLocalPhotoFromPath(
+				history,
+				syntheticId,
+				mediaDate,
+				path)) {
+			if (!hasMediaFile && hasThumbFile) {
+				auto note = Ui::Text::Italic(
+					tr::ayu_ArchivePreviewOnlyNote(tr::now));
+				if (!textAndEntities.empty()) {
+					textAndEntities.append(u"\n"_q);
+				}
+				textAndEntities.append(std::move(note));
+			}
+			return history->makeMessage(
+				HistoryItemCommonFields{
+					.id = history->nextNonHistoryEntryId(),
+					.flags = flags,
+					.from = from ? from->id : PeerId(),
+					.date = date,
+					.postAuthor = postAuthor,
+				},
+				photo,
+				textAndEntities);
+		}
+	} else if (hasMediaFile) {
+		auto attributes = QVector<MTPDocumentAttribute>();
+		if (!meta.fileName.isEmpty()) {
+			attributes.push_back(
+				MTP_documentAttributeFilename(MTP_string(meta.fileName)));
+		}
+		const auto isWebmSticker = (meta.kind == AyuArchive::MediaKind::Sticker)
+			&& (meta.mimeType == u"video/webm"_q);
+		if (meta.kind == AyuArchive::MediaKind::Video
+			|| meta.kind == AyuArchive::MediaKind::VideoNote
+			|| isWebmSticker
+			|| (meta.kind == AyuArchive::MediaKind::Animation
+				&& meta.durationMs > 0)) {
+			auto videoFlags = MTPDdocumentAttributeVideo::Flags(0);
+			if (meta.kind == AyuArchive::MediaKind::VideoNote) {
+				videoFlags |= MTPDdocumentAttributeVideo::Flag::f_round_message;
+			}
+			videoFlags |= MTPDdocumentAttributeVideo::Flag::f_supports_streaming;
+			attributes.push_back(MTP_documentAttributeVideo(
+				MTP_flags(videoFlags),
+				MTP_double(meta.durationMs / 1000.),
+				MTP_int(meta.width),
+				MTP_int(meta.height),
+				MTPint(),
+				MTPdouble(),
+				MTPstring()));
+		} else if (meta.width > 0 && meta.height > 0) {
+			attributes.push_back(MTP_documentAttributeImageSize(
+				MTP_int(meta.width),
+				MTP_int(meta.height)));
+		}
+		if (meta.kind == AyuArchive::MediaKind::Animation) {
+			attributes.push_back(MTP_documentAttributeAnimated());
+		} else if (meta.kind == AyuArchive::MediaKind::Sticker) {
+			attributes.push_back(MTP_documentAttributeSticker(
+				MTP_flags(0),
+				MTP_string(meta.stickerAlt),
+				MTP_inputStickerSetEmpty(),
+				MTPMaskCoords()));
+		} else if (meta.kind == AyuArchive::MediaKind::Voice) {
+			auto audioFlags = MTPDdocumentAttributeAudio::Flags(
+				MTPDdocumentAttributeAudio::Flag::f_voice);
+			if (!meta.waveform5bit.isEmpty()) {
+				audioFlags |= MTPDdocumentAttributeAudio::Flag::f_waveform;
+			}
+			attributes.push_back(MTP_documentAttributeAudio(
+				MTP_flags(audioFlags),
+				MTP_int(int(meta.durationMs / 1000)),
+				MTPstring(),
+				MTPstring(),
+				meta.waveform5bit.isEmpty()
+					? MTPstring()
+					: MTP_bytes(meta.waveform5bit)));
+		} else if (meta.kind == AyuArchive::MediaKind::Audio) {
+			auto audioFlags = MTPDdocumentAttributeAudio::Flags(0);
+			if (!meta.songTitle.isEmpty()) {
+				audioFlags |= MTPDdocumentAttributeAudio::Flag::f_title;
+			}
+			if (!meta.songPerformer.isEmpty()) {
+				audioFlags |= MTPDdocumentAttributeAudio::Flag::f_performer;
+			}
+			attributes.push_back(MTP_documentAttributeAudio(
+				MTP_flags(audioFlags),
+				MTP_int(int(meta.durationMs / 1000)),
+				MTP_string(meta.songTitle),
+				MTP_string(meta.songPerformer),
+				MTPstring()));
+		}
+
+		const auto thumb = hasThumbFile
+			? LoadThumbFromPath(absThumbPath)
+			: ImageWithLocation();
+		const auto fileSize = QFileInfo(absMediaPath).size();
+		const auto doc = history->owner().document(
+			DocumentId(syntheticId),
+			0,
+			QByteArray(),
+			mediaDate,
+			attributes,
+			meta.mimeType,
+			InlineImageLocation(),
+			thumb,
+			ImageWithLocation(),
+			false,
+			0,
+			fileSize);
+		doc->setLocation(Core::FileLocation(absMediaPath));
+		return history->makeMessage(
+			HistoryItemCommonFields{
+				.id = history->nextNonHistoryEntryId(),
+				.flags = flags,
+				.from = from ? from->id : PeerId(),
+				.date = date,
+				.postAuthor = postAuthor,
+			},
+			doc,
+			textAndEntities);
+	} else if (hasThumbFile) {
+		if (const auto photo = CreateLocalPhotoFromPath(
+				history,
+				syntheticId,
+				mediaDate,
+				absThumbPath)) {
+			const auto label = FallbackLabelForMedia(meta);
+			const auto noteText = label.isEmpty()
+				? tr::ayu_ArchivePreviewOnlyNote(tr::now)
+				: (label + u" · "_q + tr::ayu_ArchivePreviewOnlyNote(tr::now));
+			if (!textAndEntities.empty()) {
+				textAndEntities.append(u"\n"_q);
+			}
+			textAndEntities.append(Ui::Text::Italic(noteText));
+			return history->makeMessage(
+				HistoryItemCommonFields{
+					.id = history->nextNonHistoryEntryId(),
+					.flags = flags,
+					.from = from ? from->id : PeerId(),
+					.date = date,
+					.postAuthor = postAuthor,
+				},
+				photo,
+				textAndEntities);
+		}
+	}
+
+	const auto fallback = FallbackLabelForMedia(meta);
+	if (!fallback.isEmpty()) {
+		if (textAndEntities.empty()) {
+			textAndEntities = Ui::Text::Italic(fallback);
+		} else {
+			textAndEntities.append(u"\n"_q);
+			textAndEntities.append(Ui::Text::Italic(fallback));
+		}
+	}
+	return nullptr;
+}
+
+} // namespace AyuArchiveMedia

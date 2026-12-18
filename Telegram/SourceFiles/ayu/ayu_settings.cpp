@@ -980,6 +980,12 @@ void AyuSettings::setShowStreamerToggleInDrawer(bool val) {
 	save();
 }
 
+void AyuSettings::setShowClearArchiveInDrawer(bool val) {
+	if (_showClearArchiveInDrawer.current() == val) return;
+	_showClearArchiveInDrawer = val;
+	save();
+}
+
 void AyuSettings::setShowGhostToggleInTray(bool val) {
 	if (_showGhostToggleInTray.current() == val) return;
 	_showGhostToggleInTray = val;
@@ -1228,6 +1234,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"showNightModeToggleInDrawer", s._showNightModeToggleInDrawer.current()},
 		{"showGhostToggleInDrawer", s._showGhostToggleInDrawer.current()},
 		{"showStreamerToggleInDrawer", s._showStreamerToggleInDrawer.current()},
+		{"showClearArchiveInDrawer", s._showClearArchiveInDrawer.current()},
 		{"showGhostToggleInTray", s._showGhostToggleInTray.current()},
 		{"showStreamerToggleInTray", s._showStreamerToggleInTray.current()},
 		{"monoFont", s._monoFont.current()},
@@ -1345,6 +1352,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._showNightModeToggleInDrawer = ValueOr(j, "showNightModeToggleInDrawer", defaults._showNightModeToggleInDrawer.current());
 	s._showGhostToggleInDrawer = ValueOr(j, "showGhostToggleInDrawer", defaults._showGhostToggleInDrawer.current());
 	s._showStreamerToggleInDrawer = ValueOr(j, "showStreamerToggleInDrawer", defaults._showStreamerToggleInDrawer.current());
+	s._showClearArchiveInDrawer = ValueOr(j, "showClearArchiveInDrawer", defaults._showClearArchiveInDrawer.current());
 	s._showGhostToggleInTray = ValueOr(j, "showGhostToggleInTray", defaults._showGhostToggleInTray.current());
 	s._showStreamerToggleInTray = ValueOr(j, "showStreamerToggleInTray", defaults._showStreamerToggleInTray.current());
 	s._monoFont = ValueOr(j, "monoFont", defaults._monoFont.current());

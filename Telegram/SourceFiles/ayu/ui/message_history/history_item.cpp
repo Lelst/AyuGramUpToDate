@@ -7,6 +7,7 @@
 #include "ayu/ui/message_history/history_item.h"
 
 #include "api/api_text_entities.h"
+#include "ayu/archive/ayu_archive_media.h"
 #include "ayu/data/entities.h"
 #include "ayu/ui/message_history/history_inner.h"
 #include "ayu/utils/ayu_mapper.h"
@@ -129,6 +130,15 @@ void GenerateItems(
 	textAndEntities.entities = Api::EntitiesFromMTP(
 		&history->session(),
 		entities.v);
+	if (const auto mediaItem = AyuArchiveMedia::buildArchivedHistoryItem(
+			history,
+			message,
+			from,
+			date,
+			textAndEntities)) {
+		addPart(mediaItem, sentDate);
+		return;
+	}
 	addSimpleTextMessage(std::move(textAndEntities));
 }
 

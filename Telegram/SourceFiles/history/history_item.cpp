@@ -94,6 +94,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_dialogs.h"
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/features/filters/filters_controller.h"
 #include "ayu/features/message_shot/message_shot.h"
@@ -650,6 +651,15 @@ HistoryItem::HistoryItem(
 						? HistoryServiceSelfDestruct::Type::Photo
 						: HistoryServiceSelfDestruct::Type::Video),
 					TimeId(media->ttlSeconds()));
+			}
+			if (media->ttlSeconds() > 0) {
+				const auto session = &history->session();
+				const auto itemId = fullId();
+				crl::on_main(session, [session, itemId] {
+					if (const auto item = session->data().message(itemId)) {
+						AyuArchive::archiveTtlMedia(item);
+					}
+				});
 			}
 		}
 		if (const auto richMessage = data.vrich_message()) {
@@ -1982,6 +1992,10 @@ void HistoryItem::markMediaAndMentionRead() {
 		}
 	}
 
+	if (_media && _media->ttlSeconds() > 0) {
+		AyuArchive::archiveTtlMedia(this);
+	}
+
 	if (isBurnt()) {
 		_history->owner().notifyItemDataChange(this);
 	}
@@ -2536,6 +2550,9 @@ void HistoryItem::applyEdition(HistoryMessageEdition &&edition) {
 			? CreateMedia(this, *edition.mtpMedia)
 			: nullptr;
 	} else {
+		if (_media && _media->ttlSeconds() > 0) {
+			AyuArchive::archiveTtlMedia(this);
+		}
 		removeFromSharedMediaIndex();
 		if (mediaCheck == MediaCheckResult::Unsupported) {
 			_media = nullptr;
@@ -3151,6 +3168,7 @@ void HistoryItem::clearMediaAsExpired() {
 	if (!media || !media->ttlSeconds()) {
 		return;
 	}
+	AyuArchive::archiveTtlMedia(this);
 	const auto &settings = AyuSettings::getInstance();
 	if (settings.saveDeletedMessages() && isIncomingUnreadMedia()) {
 		return;

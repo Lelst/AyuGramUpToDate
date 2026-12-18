@@ -107,6 +107,7 @@ namespace Test {
 } // namespace Test
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/filters/filters_controller.h"
@@ -3197,16 +3198,18 @@ void Session::updateEditedMessage(const MTPMessage &data) {
 			&& !existing->isLocal()
 			&& !existing->author()->isSelf()
 			&& !edit.isEditHide;
+		const auto shouldSave = save && AyuArchive::shouldSaveEdit(existing, edit);
+		if (shouldSave) {
+			AyuMessages::addEditedMessage(existing);
+		}
 		const auto &msg = existing->originalText();
 		const auto skip = save
+			&& !shouldSave
 			&& (msg.empty()
 				|| (edit.richPage
 					? (Iv::FlattenRichPageSummary(edit.richPage) == msg)
 					: (edit.textWithEntities == msg)));
 		if (!skip) {
-			if (save) {
-				AyuMessages::addEditedMessage(existing);
-			}
 			FiltersController::invalidate(existing);
 		}
 	}

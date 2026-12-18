@@ -81,6 +81,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QWindow>
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive_box.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "ayu/utils/telegram_helpers.h"
@@ -989,6 +990,15 @@ void MainMenu::setupMenu() {
 		) | rpl::on_next([=](bool enabled) {
 			AyuSettings::getInstance().setStreamerMode(enabled);
 		}, streamerModeToggle->lifetime());
+	}
+
+	if (settings.showClearArchiveInDrawer()) {
+		addAction(
+			tr::ayu_ClearArchiveDrawer(),
+			{ &st::menuIconDelete }
+		)->setClickedCallback([=] {
+			AyuArchive::ShowClearAllArchiveBox(controller);
+		});
 	}
 }
 

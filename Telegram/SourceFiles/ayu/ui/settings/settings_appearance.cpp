@@ -400,6 +400,14 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	});
 #endif // Q_OS_WIN || Q_OS_MAC
 
+	ayu.addSettingToggle({
+		.id = u"ayu/showClearArchiveInDrawer"_q,
+		.title = tr::ayu_ClearArchiveDrawer(),
+		.getter = &AyuSettings::showClearArchiveInDrawer,
+		.setter = &AyuSettings::setShowClearArchiveInDrawer,
+		.icon = { &st::menuIconDelete },
+	});
+
 	builder.addSkip();
 }
 

@@ -1,0 +1,140 @@
+// This is the source code of AyuGram for Desktop.
+//
+// We do not and cannot prevent the use of our code,
+// but be respectful and credit the original author.
+//
+// Copyright @Radolyn, 2026
+#pragma once
+
+#include "ayu/data/entities.h"
+
+#include <QByteArray>
+#include <QString>
+#include <rpl/producer.h>
+
+#include <optional>
+#include <vector>
+
+class HistoryItem;
+struct HistoryMessageEdition;
+
+namespace AyuArchive {
+
+enum class EntryKind : int {
+	Deleted = 0,
+	ViewOnce = 1,
+	Edited = 2,
+};
+
+enum class MediaKind : int {
+	None = 0,
+	Photo = 1,
+	Video = 2,
+	Voice = 3,
+	VideoNote = 4,
+	Animation = 5,
+	Sticker = 6,
+	Audio = 7,
+	Document = 8,
+};
+
+struct MediaMeta {
+	MediaKind kind = MediaKind::None;
+	QString fileName;
+	QString mimeType;
+	int width = 0;
+	int height = 0;
+	int64 durationMs = 0;
+	int64 size = 0;
+	int ttlSeconds = 0;
+	bool isViewOnce = false;
+	QString stickerAlt;
+	QString songTitle;
+	QString songPerformer;
+	QByteArray waveform5bit;
+};
+
+struct PeerSummary {
+	ID userId = 0;
+	ID dialogId = 0;
+	int peerType = 0; // 0 = user, 1 = chat, 2 = channel
+	QString title;
+	QString username;
+	int deletedCount = 0;
+	int viewOnceCount = 0;
+	int editedCount = 0;
+	int mediaCount = 0;
+	int64 totalBytes = 0;
+	int lastDate = 0;
+};
+
+struct ArchiveStats {
+	int peerCount = 0;
+	int messageCount = 0;
+	int mediaCount = 0;
+	int64 totalBytes = 0;
+};
+
+void initialize();
+void shutdown();
+
+[[nodiscard]] QString rootPath();
+[[nodiscard]] QString absolutePath(const QString &relativePath);
+[[nodiscard]] QString mediaDirectory(ID userId, ID dialogId);
+[[nodiscard]] QString relativeMediaPath(
+	ID userId,
+	ID dialogId,
+	const QString &fileName);
+
+[[nodiscard]] uint64 generation();
+[[nodiscard]] uint64 syntheticMediaId(ID recordId);
+[[nodiscard]] rpl::producer<> changes();
+
+[[nodiscard]] std::vector<char> SerializeMediaMeta(const MediaMeta &meta);
+[[nodiscard]] MediaMeta DeserializeMediaMeta(const std::vector<char> &data);
+[[nodiscard]] MediaMeta ExtractMediaMeta(not_null<HistoryItem*> item);
+
+[[nodiscard]] bool shouldSaveEdit(
+	not_null<HistoryItem*> existing,
+	const HistoryMessageEdition &edit);
+
+void archiveDeletedMessage(not_null<HistoryItem*> item);
+void archiveTtlMedia(not_null<HistoryItem*> item);
+void archiveEditedMessage(not_null<HistoryItem*> item);
+
+void updateMediaPaths(
+	ID recordId,
+	uint64 expectedGeneration,
+	const QString &mediaRelPath,
+	int64 mediaSize,
+	const QString &thumbRelPath);
+
+[[nodiscard]] std::vector<AyuMessageBase> getDeletedMessages(
+	ID userId,
+	ID dialogId,
+	ID topicId,
+	ID minId,
+	ID maxId,
+	int totalLimit,
+	const std::string &searchQuery = std::string());
+[[nodiscard]] std::vector<AyuMessageBase> getEditedMessages(
+	ID userId,
+	ID dialogId,
+	ID messageId,
+	ID minId,
+	ID maxId,
+	int totalLimit);
+
+[[nodiscard]] bool hasDeletedMessages(ID userId, ID dialogId, ID topicId);
+[[nodiscard]] bool hasRevisions(ID userId, ID dialogId, ID messageId);
+
+[[nodiscard]] std::vector<PeerSummary> getPeerSummaries(ID userId);
+[[nodiscard]] ArchiveStats getStats(std::optional<ID> userId = std::nullopt);
+
+void removeDeletedMessage(ID userId, ID dialogId, ID messageId);
+void removeEditedMessage(ID fakeId);
+void clearDeletedMessages(ID userId, ID dialogId, ID topicId);
+void clearDialogArchive(ID userId, ID dialogId);
+void clearAll();
+
+} // namespace AyuArchive

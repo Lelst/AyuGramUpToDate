@@ -8,6 +8,7 @@
 
 #include "api/api_attached_stickers.h"
 #include "apiwrap.h"
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/data/ayu_database.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/forward/ayu_forward.h"
@@ -840,16 +841,15 @@ void InnerWidget::preloadMore(Direction direction) {
 	crl::async([=] {
 		auto messages = std::vector<AyuMessageBase>();
 		if (edited) {
-			const auto list = AyuDatabase::getEditedMessages(
+			messages = AyuArchive::getEditedMessages(
 				userId,
 				dialogId,
 				editedId,
 				minId,
 				maxId,
 				perPage);
-			messages.assign(list.begin(), list.end());
 		} else {
-			const auto list = AyuDatabase::getDeletedMessages(
+			messages = AyuArchive::getDeletedMessages(
 				userId,
 				dialogId,
 				topicId,
@@ -857,7 +857,6 @@ void InnerWidget::preloadMore(Direction direction) {
 				maxId,
 				perPage,
 				searchQuery);
-			messages.assign(list.begin(), list.end());
 		}
 
 		crl::on_main([=, messages = std::move(messages)] {

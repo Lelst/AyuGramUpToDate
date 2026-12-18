@@ -292,6 +292,12 @@ set(ayugram_files
         ayu/data/entities.h
         ayu/data/ayu_database.cpp
         ayu/data/ayu_database.h
+        ayu/archive/ayu_archive.cpp
+        ayu/archive/ayu_archive.h
+        ayu/archive/ayu_archive_media.cpp
+        ayu/archive/ayu_archive_media.h
+        ayu/archive/ayu_archive_box.cpp
+        ayu/archive/ayu_archive_box.h
 
         info/profile/info_profile_music_button.cpp
         info/profile/info_profile_music_button.h
