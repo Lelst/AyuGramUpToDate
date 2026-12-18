@@ -140,7 +140,7 @@ ayuWidgetRunButton: RoundButton(defaultLightButton) {
 	iconPosition: point(-2px, 8px);
 }
 
-ayuContactsMutualSmileSkip: 6px;
+ayuContactsMutualIndicatorSkip: 6px;
 
 ayuContactsWithStoriesMutualItem: PeerListItem(peerListBoxItem) {
 	height: 52px;

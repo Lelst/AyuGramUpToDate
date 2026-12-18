@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_common.h" // HighlightArgs.
 #include "ui/boxes/confirm_box.h"
 #include "ui/effects/round_checkbox.h"
+#include "ui/emoji_config.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_separate_id.h"
@@ -31,7 +32,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
-#include "styles/style_ayu_icons.h"
 #include "styles/style_ayu_styles.h"
 
 
@@ -118,15 +118,21 @@ void SelectableContactRow::elementsPaint(
 	if (!showMutualIndicator()) {
 		return;
 	}
+	const auto emoji = Ui::Emoji::Find(u"\U0001F91D"_q);
+	if (!emoji) {
+		return;
+	}
 	const auto &st = st::contactsWithStories.item;
-	const auto &icon = selected
-		? st::ayuContactsMutualSmileIconOver
-		: st::ayuContactsMutualSmileIcon;
-	const auto x = st.photoPosition.x()
+	const auto esize = Ui::Emoji::GetSizeNormal();
+	const auto logicalSize = esize / style::DevicePixelRatio();
+	const auto left = st.photoPosition.x()
 		+ st.photoSize
-		+ st::ayuContactsMutualSmileSkip;
-	const auto y = (st.height - icon.height()) / 2;
-	icon.paint(p, x, y, outerWidth);
+		+ st::ayuContactsMutualIndicatorSkip;
+	const auto x = style::RightToLeft()
+		? (outerWidth - left - logicalSize)
+		: left;
+	const auto y = (st.height - logicalSize) / 2;
+	Ui::Emoji::Draw(p, emoji, esize, x, y);
 }
 
 bool SelectableContactRow::isMutualContact() const {
