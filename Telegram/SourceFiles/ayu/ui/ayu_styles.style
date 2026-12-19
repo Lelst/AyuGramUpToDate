@@ -12,7 +12,6 @@ using "ui/colors.palette";
 using "ui/widgets/widgets.style";
 using "info/info.style";
 using "settings/settings.style";
-using "boxes/boxes.style";
 
 iconPickerSelectedPadding: 2px;
 iconPickerSelectedRounding: 12px;
@@ -140,20 +139,4 @@ ayuWidgetRunButton: RoundButton(defaultLightButton) {
 	iconPosition: point(-2px, 8px);
 }
 
-ayuContactsMutualIndicatorSkip: 6px;
-
-ayuContactsWithStoriesMutualItem: PeerListItem(peerListBoxItem) {
-	height: 52px;
-	photoPosition: point(18px, 5px);
-	namePosition: point(92px, 7px);
-	statusPosition: point(92px, 27px);
-
-	checkbox: RoundImageCheckbox(defaultPeerListCheckbox) {
-		imageRadius: 21px;
-		imageSmallRadius: 18px;
-		check: RoundCheckbox(defaultPeerListCheck) {
-			size: 0px;
-		}
-	}
-	nameFgChecked: contactsNameFg;
-}
+ayuContactsMutualIndicatorSkip: 5px;

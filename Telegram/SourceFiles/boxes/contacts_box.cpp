@@ -28,6 +28,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_menu_icons.h"
 #include "styles/style_widgets.h"
 
+#include <algorithm>
+
 #include <QtGui/QPainter>
 
 // AyuGram includes
@@ -46,9 +48,6 @@ public:
 
 	void setSelected(bool selected, anim::type animated);
 
-	[[nodiscard]] const style::PeerListItem &computeSt(
-		const style::PeerListItem &st) const override;
-
 	void paintUserpicOverlay(
 		QPainter &p,
 		const style::PeerListItem &st,
@@ -56,11 +55,16 @@ public:
 		int y,
 		int outerWidth) override;
 
-	void elementsPaint(
+	int paintNameIconGetWidth(
 		QPainter &p,
+		Fn<void()> repaint,
+		crl::time now,
+		int nameLeft,
+		int nameTop,
+		int nameWidth,
+		int availableWidth,
 		int outerWidth,
-		bool selected,
-		int selectedElement) override;
+		bool selected) override;
 
 private:
 	[[nodiscard]] bool isMutualContact() const;
@@ -87,13 +91,6 @@ void SelectableContactRow::setSelected(
 	_check.setChecked(selected, animated);
 }
 
-const style::PeerListItem &SelectableContactRow::computeSt(
-		const style::PeerListItem &st) const {
-	return showMutualIndicator()
-		? st::ayuContactsWithStoriesMutualItem
-		: PeerListRow::computeSt(st);
-}
-
 void SelectableContactRow::paintUserpicOverlay(
 		QPainter &p,
 		const style::PeerListItem &st,
@@ -109,30 +106,65 @@ void SelectableContactRow::paintUserpicOverlay(
 	_check.paint(p, x + shift, y + shift, outerWidth);
 }
 
-void SelectableContactRow::elementsPaint(
+int SelectableContactRow::paintNameIconGetWidth(
 		QPainter &p,
+		Fn<void()> repaint,
+		crl::time now,
+		int nameLeft,
+		int nameTop,
+		int nameWidth,
+		int availableWidth,
 		int outerWidth,
-		bool selected,
-		int selectedElement) {
-	PeerListRow::elementsPaint(p, outerWidth, selected, selectedElement);
+		bool selected) {
 	if (!showMutualIndicator()) {
-		return;
+		return PeerListRow::paintNameIconGetWidth(
+			p,
+			std::move(repaint),
+			now,
+			nameLeft,
+			nameTop,
+			nameWidth,
+			availableWidth,
+			outerWidth,
+			selected);
 	}
 	const auto emoji = Ui::Emoji::Find(u"\U0001F91D"_q);
 	if (!emoji) {
-		return;
+		return PeerListRow::paintNameIconGetWidth(
+			p,
+			std::move(repaint),
+			now,
+			nameLeft,
+			nameTop,
+			nameWidth,
+			availableWidth,
+			outerWidth,
+			selected);
 	}
-	const auto &st = st::contactsWithStories.item;
 	const auto esize = Ui::Emoji::GetSizeNormal();
 	const auto logicalSize = esize / style::DevicePixelRatio();
-	const auto left = st.photoPosition.x()
-		+ st.photoSize
-		+ st::ayuContactsMutualIndicatorSkip;
+	const auto skip = st::ayuContactsMutualIndicatorSkip;
+	const auto emojiReserved = skip + logicalSize;
+	const auto badgeWidth = PeerListRow::paintNameIconGetWidth(
+		p,
+		std::move(repaint),
+		now,
+		nameLeft,
+		nameTop,
+		nameWidth,
+		std::max(0, availableWidth - emojiReserved),
+		outerWidth,
+		selected);
+	const auto finalNameWidth = std::min(
+		nameWidth,
+		std::max(0, availableWidth - emojiReserved - badgeWidth));
+	const auto left = nameLeft + finalNameWidth + badgeWidth + skip;
 	const auto x = style::RightToLeft()
 		? (outerWidth - left - logicalSize)
 		: left;
-	const auto y = (st.height - logicalSize) / 2;
+	const auto y = nameTop + (st::semiboldFont->height - logicalSize) / 2;
 	Ui::Emoji::Draw(p, emoji, esize, x, y);
+	return badgeWidth + emojiReserved;
 }
 
 bool SelectableContactRow::isMutualContact() const {
