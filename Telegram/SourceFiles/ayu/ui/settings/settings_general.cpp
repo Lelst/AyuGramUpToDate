@@ -313,6 +313,26 @@ const auto kMeta = BuildHelper({
 
 	builder.addSkip();
 	BuildQoLToggles(builder, ayu);
+	ayu.addSectionDivider();
+	builder.addSubsectionTitle(tr::ayu_PrivacyAndLocalExtrasHeader());
+	ayu.addSettingToggle({
+		.id = u"ayu/stripUrlTrackingParams"_q,
+		.title = tr::ayu_StripUrlTrackingParams(),
+		.getter = &AyuSettings::stripUrlTrackingParams,
+		.setter = &AyuSettings::setStripUrlTrackingParams,
+	});
+	ayu.addSettingToggle({
+		.id = u"ayu/enableLocalNotes"_q,
+		.title = tr::ayu_EnableLocalNotes(),
+		.getter = &AyuSettings::enableLocalNotes,
+		.setter = &AyuSettings::setEnableLocalNotes,
+	});
+	ayu.addSettingToggle({
+		.id = u"ayu/enableLocalBookmarks"_q,
+		.title = tr::ayu_EnableLocalBookmarks(),
+		.getter = &AyuSettings::enableLocalBookmarks,
+		.setter = &AyuSettings::setEnableLocalBookmarks,
+	});
 	builder.addSkip();
 });
 

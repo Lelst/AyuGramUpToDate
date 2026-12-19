@@ -56,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QLocale>
 
 // AyuGram includes
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_url_handlers.h"
 
@@ -457,11 +458,11 @@ QString HiddenUrlClickHandler::copyToClipboardText() const {
 	const auto originalExternal = UrlClickHandler::ExternalUrlFromInternalUrl(
 		original);
 	if (!originalExternal.isEmpty()) {
-		return originalExternal;
+		return AyuLocalExtras::CleanTrackingUrl(originalExternal);
 	}
 	const auto value = url();
 	const auto external = UrlClickHandler::ExternalUrlFromInternalUrl(value);
-	return external.isEmpty() ? value : external;
+	return AyuLocalExtras::CleanTrackingUrl(external.isEmpty() ? value : external);
 }
 
 QString HiddenUrlClickHandler::copyToClipboardContextItemText() const {

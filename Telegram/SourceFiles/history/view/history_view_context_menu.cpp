@@ -128,6 +128,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QScreen>
 
 // AyuGram includes
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/features/forward/ayu_forward.h"
 #include "ayu/ui/context_menu/context_menu.h"
@@ -1408,6 +1409,7 @@ void AddMessageActions(
 			? request.view->context()
 			: Context::History;
 		AyuUi::AddHistoryAction(menu, request.item);
+		AyuUi::AddArchiveAndBookmarkActions(menu, request.item);
 		AyuUi::AddHideMessageAction(menu, request.item);
 		AyuUi::AddUserMessagesAction(menu, request.item);
 		AyuUi::AddRepeatMessageAction(menu, request.item, context);
@@ -1451,7 +1453,8 @@ void AddCopyLinkAction(
 	if (action.isEmpty()) {
 		return;
 	}
-	const auto text = link->copyToClipboardText();
+	const auto text = AyuLocalExtras::CleanTrackingUrl(
+		link->copyToClipboardText());
 	menu->addAction(
 		action,
 		[=] { QGuiApplication::clipboard()->setText(text); },

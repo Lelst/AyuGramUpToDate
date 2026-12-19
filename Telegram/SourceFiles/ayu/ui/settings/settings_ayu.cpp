@@ -7,6 +7,7 @@
 #include "ayu/ui/settings/settings_ayu.h"
 
 #include "lang_auto.h"
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/archive/ayu_archive_box.h"
 #include "ayu/ui/settings/ayu_builder.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
@@ -15,6 +16,7 @@
 #include "ayu/ayu_settings.h"
 #include "boxes/peer_list_box.h"
 #include "core/application.h"
+#include "core/file_utilities.h"
 #include "data/data_user.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
@@ -39,6 +41,8 @@
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 #include "styles/style_window.h"
+
+#include <QtCore/QFileInfo>
 
 namespace Settings {
 
@@ -687,6 +691,41 @@ void BuildSpyEssentials(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.setter = &AyuSettings::setSaveForBots,
 	});
 
+	ayu.addCollapsibleToggle({
+		.id = u"ayu/archiveScope"_q,
+		.title = tr::ayu_ArchiveScopeTitle(),
+		.checkboxes = {
+			NestedEntry{
+				tr::ayu_ArchiveScopePrivate(tr::now),
+				[] { return AyuSettings::getInstance().archivePrivateChats(); },
+				[](bool v) { AyuSettings::getInstance().setArchivePrivateChats(v); }
+			},
+			NestedEntry{
+				tr::ayu_ArchiveScopeGroups(tr::now),
+				[] { return AyuSettings::getInstance().archiveGroups(); },
+				[](bool v) { AyuSettings::getInstance().setArchiveGroups(v); }
+			},
+			NestedEntry{
+				tr::ayu_ArchiveScopeChannels(tr::now),
+				[] { return AyuSettings::getInstance().archiveChannels(); },
+				[](bool v) { AyuSettings::getInstance().setArchiveChannels(v); }
+			},
+			NestedEntry{
+				tr::ayu_ArchiveScopeViewOnce(tr::now),
+				[] { return AyuSettings::getInstance().archiveViewOnceMedia(); },
+				[](bool v) { AyuSettings::getInstance().setArchiveViewOnceMedia(v); }
+			},
+		},
+		.toggledWhenAll = false,
+	});
+
+	ayu.addSettingToggle({
+		.id = u"ayu/showArchiveFinderActions"_q,
+		.title = tr::ayu_ArchiveShowFinderActions(),
+		.getter = &AyuSettings::showArchiveFinderActions,
+		.setter = &AyuSettings::setShowArchiveFinderActions,
+	});
+
 	ayu.addSectionDivider();
 
 	const auto controller = builder.controller();
@@ -702,6 +741,22 @@ void BuildSpyEssentials(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 				AyuArchive::ShowClearArchiveByPeerBox(controller);
 			}
 		},
+	});
+	builder.addButton({
+		.id = u"ayu/openArchiveFolder"_q,
+		.title = tr::ayu_ArchiveOpenFolder(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] {
+			const auto root = AyuArchive::rootPath();
+			if (!QFileInfo::exists(root)) {
+				if (controller) {
+					controller->showToast(tr::ayu_ArchiveAlreadyEmpty(tr::now));
+				}
+				return;
+			}
+			File::ShowInFolder(root);
+		},
+		.shown = AyuSettings::getInstance().showArchiveFinderActionsValue(),
 	});
 	builder.addSkip();
 	builder.addDividerText(tr::ayu_ArchiveStorageAbout());

@@ -298,6 +298,8 @@ set(ayugram_files
         ayu/archive/ayu_archive_media.h
         ayu/archive/ayu_archive_box.cpp
         ayu/archive/ayu_archive_box.h
+        ayu/archive/ayu_local_extras.cpp
+        ayu/archive/ayu_local_extras.h
 
         info/profile/info_profile_music_button.cpp
         info/profile/info_profile_music_button.h

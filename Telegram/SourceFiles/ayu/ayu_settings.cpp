@@ -986,6 +986,54 @@ void AyuSettings::setShowClearArchiveInDrawer(bool val) {
 	save();
 }
 
+void AyuSettings::setArchivePrivateChats(bool val) {
+	if (_archivePrivateChats.current() == val) return;
+	_archivePrivateChats = val;
+	save();
+}
+
+void AyuSettings::setArchiveGroups(bool val) {
+	if (_archiveGroups.current() == val) return;
+	_archiveGroups = val;
+	save();
+}
+
+void AyuSettings::setArchiveChannels(bool val) {
+	if (_archiveChannels.current() == val) return;
+	_archiveChannels = val;
+	save();
+}
+
+void AyuSettings::setArchiveViewOnceMedia(bool val) {
+	if (_archiveViewOnceMedia.current() == val) return;
+	_archiveViewOnceMedia = val;
+	save();
+}
+
+void AyuSettings::setShowArchiveFinderActions(bool val) {
+	if (_showArchiveFinderActions.current() == val) return;
+	_showArchiveFinderActions = val;
+	save();
+}
+
+void AyuSettings::setEnableLocalNotes(bool val) {
+	if (_enableLocalNotes.current() == val) return;
+	_enableLocalNotes = val;
+	save();
+}
+
+void AyuSettings::setEnableLocalBookmarks(bool val) {
+	if (_enableLocalBookmarks.current() == val) return;
+	_enableLocalBookmarks = val;
+	save();
+}
+
+void AyuSettings::setStripUrlTrackingParams(bool val) {
+	if (_stripUrlTrackingParams.current() == val) return;
+	_stripUrlTrackingParams = val;
+	save();
+}
+
 void AyuSettings::setShowGhostToggleInTray(bool val) {
 	if (_showGhostToggleInTray.current() == val) return;
 	_showGhostToggleInTray = val;
@@ -1235,6 +1283,14 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"showGhostToggleInDrawer", s._showGhostToggleInDrawer.current()},
 		{"showStreamerToggleInDrawer", s._showStreamerToggleInDrawer.current()},
 		{"showClearArchiveInDrawer", s._showClearArchiveInDrawer.current()},
+		{"archivePrivateChats", s._archivePrivateChats.current()},
+		{"archiveGroups", s._archiveGroups.current()},
+		{"archiveChannels", s._archiveChannels.current()},
+		{"archiveViewOnceMedia", s._archiveViewOnceMedia.current()},
+		{"showArchiveFinderActions", s._showArchiveFinderActions.current()},
+		{"enableLocalNotes", s._enableLocalNotes.current()},
+		{"enableLocalBookmarks", s._enableLocalBookmarks.current()},
+		{"stripUrlTrackingParams", s._stripUrlTrackingParams.current()},
 		{"showGhostToggleInTray", s._showGhostToggleInTray.current()},
 		{"showStreamerToggleInTray", s._showStreamerToggleInTray.current()},
 		{"monoFont", s._monoFont.current()},
@@ -1353,6 +1409,14 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._showGhostToggleInDrawer = ValueOr(j, "showGhostToggleInDrawer", defaults._showGhostToggleInDrawer.current());
 	s._showStreamerToggleInDrawer = ValueOr(j, "showStreamerToggleInDrawer", defaults._showStreamerToggleInDrawer.current());
 	s._showClearArchiveInDrawer = ValueOr(j, "showClearArchiveInDrawer", defaults._showClearArchiveInDrawer.current());
+	s._archivePrivateChats = ValueOr(j, "archivePrivateChats", defaults._archivePrivateChats.current());
+	s._archiveGroups = ValueOr(j, "archiveGroups", defaults._archiveGroups.current());
+	s._archiveChannels = ValueOr(j, "archiveChannels", defaults._archiveChannels.current());
+	s._archiveViewOnceMedia = ValueOr(j, "archiveViewOnceMedia", defaults._archiveViewOnceMedia.current());
+	s._showArchiveFinderActions = ValueOr(j, "showArchiveFinderActions", defaults._showArchiveFinderActions.current());
+	s._enableLocalNotes = ValueOr(j, "enableLocalNotes", defaults._enableLocalNotes.current());
+	s._enableLocalBookmarks = ValueOr(j, "enableLocalBookmarks", defaults._enableLocalBookmarks.current());
+	s._stripUrlTrackingParams = ValueOr(j, "stripUrlTrackingParams", defaults._stripUrlTrackingParams.current());
 	s._showGhostToggleInTray = ValueOr(j, "showGhostToggleInTray", defaults._showGhostToggleInTray.current());
 	s._showStreamerToggleInTray = ValueOr(j, "showStreamerToggleInTray", defaults._showStreamerToggleInTray.current());
 	s._monoFont = ValueOr(j, "monoFont", defaults._monoFont.current());

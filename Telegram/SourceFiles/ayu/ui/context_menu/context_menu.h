@@ -46,6 +46,9 @@ void AddDeleteOwnMessagesAction(
 	const Window::PeerMenuCallback &addCallback);
 
 void AddHistoryAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item);
+void AddArchiveAndBookmarkActions(
+	not_null<Ui::PopupMenu*> menu,
+	HistoryItem *item);
 void AddHideMessageAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item);
 void AddUserMessagesAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item);
 void AddMessageDetailsAction(

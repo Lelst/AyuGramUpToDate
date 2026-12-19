@@ -122,7 +122,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QClipboard>
 
 // AyuGram includes
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_settings.h"
+#include "lang_auto.h"
 #include "ayu/ui/utils/ayu_profile_values.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "ui/text/text_entity.h"
@@ -1919,6 +1921,14 @@ BlockPart DetailsFiller::makeInfo() {
 				_peer,
 				idInfo,
 				fitLabelToButton);
+
+			auto localNote = addInfoLine(
+				tr::ayu_LocalNoteLabel(),
+				AyuLocalExtras::PeerNoteValue(user));
+			localNote.text->setClickHandlerFilter([=](auto &&...) {
+				AyuLocalExtras::ShowPeerNoteBox(controller, user);
+				return false;
+			});
 		}
 	} else {
 		const auto topicRootId = _topic ? _topic->rootId() : 0;
@@ -2036,6 +2046,14 @@ BlockPart DetailsFiller::makeInfo() {
 				_peer,
 				idInfo,
 				fitLabelToButton);
+
+			auto localNote = addInfoLine(
+				tr::ayu_LocalNoteLabel(),
+				AyuLocalExtras::PeerNoteValue(_peer));
+			localNote.text->setClickHandlerFilter([=, peer = _peer](auto &&...) {
+				AyuLocalExtras::ShowPeerNoteBox(controller, peer);
+				return false;
+			});
 		}
 
 		if (_topic) {
