@@ -9,7 +9,6 @@
 #include "ayu/data/entities.h"
 #include "data/data_msg_id.h"
 
-#include <optional>
 #include <vector>
 
 class History;
@@ -40,7 +39,7 @@ void injectArchivedMessagesIntoSlice(
 	not_null<History*> history,
 	std::vector<MsgId> &messageIds,
 	MsgRange noSkipRange,
-	std::optional<int> &fullCount);
+	int &fullCount);
 
 [[nodiscard]] bool hasRestorableExpiredMedia(not_null<HistoryItem*> item);
 void restoreExpiredMedia(

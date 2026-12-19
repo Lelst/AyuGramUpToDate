@@ -14,10 +14,13 @@
 #include "base/timer.h"
 #include "base/unixtime.h"
 #include "core/file_location.h"
+#include "data/data_channel.h"
+#include "data/data_chat.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
 #include "data/data_media_types.h"
+#include "data/data_peer.h"
 #include "data/data_photo.h"
 #include "data/data_photo_media.h"
 #include "data/data_session.h"
@@ -1494,14 +1497,14 @@ void injectArchivedMessagesIntoSlice(
 		not_null<History*> history,
 		std::vector<MsgId> &messageIds,
 		MsgRange noSkipRange,
-		std::optional<int> &fullCount) {
+		int &fullCount) {
 	if (!AyuSettings::getInstance().saveDeletedMessages()) {
 		return;
 	}
 	const auto userId = ID(
 		history->session().userId().bare & PeerId::kChatTypeMask);
 	const auto dialogId = getDialogIdFromPeer(history->peer);
-	const auto minId = ID(std::max(1LL, long long(noSkipRange.from.bare)));
+	const auto minId = ID(std::max<int64>(1, int64(noSkipRange.from.bare)));
 	const auto maxId = (noSkipRange.till == ServerMaxMsgId)
 		? ID(0)
 		: ID(noSkipRange.till.bare);
@@ -1544,11 +1547,9 @@ void injectArchivedMessagesIntoSlice(
 	}
 	if (injected > 0) {
 		ranges::sort(messageIds);
-		if (fullCount.has_value()) {
-			*fullCount = int(std::min<int64>(
-				int64(*fullCount) + injected,
-				std::numeric_limits<int>::max()));
-		}
+		fullCount = int(std::min<int64>(
+			int64(fullCount) + injected,
+			std::numeric_limits<int>::max()));
 	}
 }
 
