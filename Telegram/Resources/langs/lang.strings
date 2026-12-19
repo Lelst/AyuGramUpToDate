@@ -10207,7 +10207,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "ayu_EnableLocalBookmarks" = "Local Message Bookmarks";
 "ayu_LocalNoteLabel" = "Local note";
 "ayu_LocalNoteTitle" = "Local Note";
-"ayu_LocalNotePlaceholder" = "Private note (stays on this Mac only)";
+"ayu_LocalNotePlaceholder" = "Only remains on this device";
 "ayu_LocalNoteAddMenu" = "Add Local Note";
 "ayu_LocalNoteEditMenu" = "Edit Local Note";
 "ayu_LocalNoteSavedToast" = "Local note saved.";
@@ -10222,3 +10222,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "ayu_LocalBookmarkAddedToast" = "Saved to Local Bookmarks.";
 "ayu_LocalBookmarkRemovedToast" = "Removed from Local Bookmarks.";
 "ayu_LocalBookmarkPeerUnavailable" = "This chat is not currently loaded.";
+"ayu_DrawerOrderButton" = "Reorder Drawer Buttons";
+"ayu_DrawerOrderTitle" = "Drawer Buttons Order";
+"ayu_DrawerOrderHint" = "Drag buttons to change their order in the sidebar.";
+"ayu_DrawerOrderEmpty" = "Enable at least two sidebar buttons to reorder them.";
+"ayu_DrawerOrderReset" = "Reset";

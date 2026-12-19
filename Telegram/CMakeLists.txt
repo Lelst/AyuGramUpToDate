@@ -300,6 +300,8 @@ set(ayugram_files
         ayu/archive/ayu_archive_box.h
         ayu/archive/ayu_local_extras.cpp
         ayu/archive/ayu_local_extras.h
+        ayu/ui/ayu_drawer_order.cpp
+        ayu/ui/ayu_drawer_order.h
 
         info/profile/info_profile_music_button.cpp
         info/profile/info_profile_music_button.h

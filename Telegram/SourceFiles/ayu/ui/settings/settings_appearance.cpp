@@ -8,6 +8,7 @@
 
 #include "lang_auto.h"
 #include "api/api_news_feed.h"
+#include "ayu/ui/ayu_drawer_order.h"
 #include "ayu/ui/boxes/font_selector.h"
 #include "ayu/ui/components/avatar_corners_preview.h"
 #include "ayu/ui/components/icon_picker.h"
@@ -401,11 +402,29 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 #endif // Q_OS_WIN || Q_OS_MAC
 
 	ayu.addSettingToggle({
+		.id = u"ayu/showLocalBookmarksInDrawer"_q,
+		.title = tr::ayu_LocalBookmarksDrawer(),
+		.getter = &AyuSettings::showLocalBookmarksInDrawer,
+		.setter = &AyuSettings::setShowLocalBookmarksInDrawer,
+		.icon = { &st::menuIconFave },
+	});
+	ayu.addSettingToggle({
 		.id = u"ayu/showClearArchiveInDrawer"_q,
 		.title = tr::ayu_ClearArchiveDrawer(),
 		.getter = &AyuSettings::showClearArchiveInDrawer,
 		.setter = &AyuSettings::setShowClearArchiveInDrawer,
 		.icon = { &st::menuIconDelete },
+	});
+	builder.addButton({
+		.id = u"ayu/drawerButtonsOrder"_q,
+		.title = tr::ayu_DrawerOrderButton(),
+		.st = &st::settingsButton,
+		.icon = { &st::menuIconReorder },
+		.onClick = [=] {
+			if (controller) {
+				AyuDrawerOrder::ShowDrawerOrderBox(controller);
+			}
+		},
 	});
 
 	builder.addSkip();

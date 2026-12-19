@@ -13,7 +13,9 @@
 #include "rpl/variable.h"
 
 #include <map>
+#include <string>
 #include <unordered_set>
+#include <vector>
 
 namespace Main {
 class Session;
@@ -344,6 +346,8 @@ public:
 	[[nodiscard]] bool showGhostToggleInDrawer() const { return _showGhostToggleInDrawer.current(); }
 	[[nodiscard]] bool showStreamerToggleInDrawer() const { return _showStreamerToggleInDrawer.current(); }
 	[[nodiscard]] bool showClearArchiveInDrawer() const { return _showClearArchiveInDrawer.current(); }
+	[[nodiscard]] bool showLocalBookmarksInDrawer() const { return _showLocalBookmarksInDrawer.current(); }
+	[[nodiscard]] std::vector<std::string> drawerButtonsOrder() const { return _drawerButtonsOrder.current(); }
 	[[nodiscard]] bool archivePrivateChats() const { return _archivePrivateChats.current(); }
 	[[nodiscard]] bool archiveGroups() const { return _archiveGroups.current(); }
 	[[nodiscard]] bool archiveChannels() const { return _archiveChannels.current(); }
@@ -446,6 +450,8 @@ public:
 	void setShowGhostToggleInDrawer(bool val);
 	void setShowStreamerToggleInDrawer(bool val);
 	void setShowClearArchiveInDrawer(bool val);
+	void setShowLocalBookmarksInDrawer(bool val);
+	void setDrawerButtonsOrder(std::vector<std::string> val);
 	void setArchivePrivateChats(bool val);
 	void setArchiveGroups(bool val);
 	void setArchiveChannels(bool val);
@@ -617,6 +623,10 @@ public:
 	[[nodiscard]] rpl::producer<bool> showStreamerToggleInDrawerChanges() const { return _showStreamerToggleInDrawer.changes(); }
 	[[nodiscard]] rpl::producer<bool> showClearArchiveInDrawerValue() const { return _showClearArchiveInDrawer.value(); }
 	[[nodiscard]] rpl::producer<bool> showClearArchiveInDrawerChanges() const { return _showClearArchiveInDrawer.changes(); }
+	[[nodiscard]] rpl::producer<bool> showLocalBookmarksInDrawerValue() const { return _showLocalBookmarksInDrawer.value(); }
+	[[nodiscard]] rpl::producer<bool> showLocalBookmarksInDrawerChanges() const { return _showLocalBookmarksInDrawer.changes(); }
+	[[nodiscard]] rpl::producer<std::vector<std::string>> drawerButtonsOrderValue() const { return _drawerButtonsOrder.value(); }
+	[[nodiscard]] rpl::producer<std::vector<std::string>> drawerButtonsOrderChanges() const { return _drawerButtonsOrder.changes(); }
 	[[nodiscard]] rpl::producer<bool> archivePrivateChatsValue() const { return _archivePrivateChats.value(); }
 	[[nodiscard]] rpl::producer<bool> archivePrivateChatsChanges() const { return _archivePrivateChats.changes(); }
 	[[nodiscard]] rpl::producer<bool> archiveGroupsValue() const { return _archiveGroups.value(); }
@@ -760,6 +770,8 @@ private:
 	rpl::variable<bool> _showGhostToggleInDrawer = true;
 	rpl::variable<bool> _showStreamerToggleInDrawer = false;
 	rpl::variable<bool> _showClearArchiveInDrawer = true;
+	rpl::variable<bool> _showLocalBookmarksInDrawer = true;
+	rpl::variable<std::vector<std::string>> _drawerButtonsOrder;
 	rpl::variable<bool> _archivePrivateChats = true;
 	rpl::variable<bool> _archiveGroups = true;
 	rpl::variable<bool> _archiveChannels = true;

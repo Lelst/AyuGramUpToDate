@@ -986,6 +986,18 @@ void AyuSettings::setShowClearArchiveInDrawer(bool val) {
 	save();
 }
 
+void AyuSettings::setShowLocalBookmarksInDrawer(bool val) {
+	if (_showLocalBookmarksInDrawer.current() == val) return;
+	_showLocalBookmarksInDrawer = val;
+	save();
+}
+
+void AyuSettings::setDrawerButtonsOrder(std::vector<std::string> val) {
+	if (_drawerButtonsOrder.current() == val) return;
+	_drawerButtonsOrder = std::move(val);
+	save();
+}
+
 void AyuSettings::setArchivePrivateChats(bool val) {
 	if (_archivePrivateChats.current() == val) return;
 	_archivePrivateChats = val;
@@ -1283,6 +1295,8 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"showGhostToggleInDrawer", s._showGhostToggleInDrawer.current()},
 		{"showStreamerToggleInDrawer", s._showStreamerToggleInDrawer.current()},
 		{"showClearArchiveInDrawer", s._showClearArchiveInDrawer.current()},
+		{"showLocalBookmarksInDrawer", s._showLocalBookmarksInDrawer.current()},
+		{"drawerButtonsOrder", s._drawerButtonsOrder.current()},
 		{"archivePrivateChats", s._archivePrivateChats.current()},
 		{"archiveGroups", s._archiveGroups.current()},
 		{"archiveChannels", s._archiveChannels.current()},
@@ -1409,6 +1423,8 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._showGhostToggleInDrawer = ValueOr(j, "showGhostToggleInDrawer", defaults._showGhostToggleInDrawer.current());
 	s._showStreamerToggleInDrawer = ValueOr(j, "showStreamerToggleInDrawer", defaults._showStreamerToggleInDrawer.current());
 	s._showClearArchiveInDrawer = ValueOr(j, "showClearArchiveInDrawer", defaults._showClearArchiveInDrawer.current());
+	s._showLocalBookmarksInDrawer = ValueOr(j, "showLocalBookmarksInDrawer", defaults._showLocalBookmarksInDrawer.current());
+	s._drawerButtonsOrder = ValueOr(j, "drawerButtonsOrder", defaults._drawerButtonsOrder.current());
 	s._archivePrivateChats = ValueOr(j, "archivePrivateChats", defaults._archivePrivateChats.current());
 	s._archiveGroups = ValueOr(j, "archiveGroups", defaults._archiveGroups.current());
 	s._archiveChannels = ValueOr(j, "archiveChannels", defaults._archiveChannels.current());

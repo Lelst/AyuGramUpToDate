@@ -84,6 +84,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/archive/ayu_archive_box.h"
 #include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_settings.h"
+#include "ayu/ui/ayu_drawer_order.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "boxes/abstract_box.h"
@@ -993,7 +994,8 @@ void MainMenu::setupMenu() {
 		}, streamerModeToggle->lifetime());
 	}
 
-	if (settings.enableLocalBookmarks()) {
+	if (settings.enableLocalBookmarks()
+		&& settings.showLocalBookmarksInDrawer()) {
 		addAction(
 			tr::ayu_LocalBookmarksDrawer(),
 			{ &st::menuIconFave }
@@ -1009,6 +1011,10 @@ void MainMenu::setupMenu() {
 		)->setClickedCallback([=] {
 			AyuArchive::ShowClearAllArchiveBox(controller);
 		});
+	}
+
+	if (!_controller->session().supportMode()) {
+		AyuDrawerOrder::Apply(_menu);
 	}
 }
 
