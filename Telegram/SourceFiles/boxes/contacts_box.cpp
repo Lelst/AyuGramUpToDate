@@ -145,6 +145,18 @@ int SelectableContactRow::paintNameIconGetWidth(
 	const auto logicalSize = esize / style::DevicePixelRatio();
 	const auto skip = st::ayuContactsMutualIndicatorSkip;
 	const auto emojiReserved = skip + logicalSize;
+	if (availableWidth < emojiReserved) {
+		return PeerListRow::paintNameIconGetWidth(
+			p,
+			std::move(repaint),
+			now,
+			nameLeft,
+			nameTop,
+			nameWidth,
+			availableWidth,
+			outerWidth,
+			selected);
+	}
 	const auto badgeWidth = PeerListRow::paintNameIconGetWidth(
 		p,
 		std::move(repaint),

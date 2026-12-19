@@ -843,7 +843,7 @@ void archiveDeletedMessage(not_null<HistoryItem*> item) {
 			db,
 			"SELECT id, media_path FROM archived_messages "
 			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
-			"AND kind IN (0, 1) ORDER BY kind DESC LIMIT 1;");
+			"AND kind IN (0, 1) ORDER BY (media_path != '') DESC, (thumb_path != '') DESC, kind DESC LIMIT 1;");
 		if (find.valid()) {
 			sqlite3_bind_int64(find.get(), 1, userId);
 			sqlite3_bind_int64(find.get(), 2, dialogId);
@@ -1139,7 +1139,7 @@ std::vector<AyuMessageBase> getDeletedMessagesInRange(
 		"thumb_path, mime_type, media_meta FROM archived_messages "
 		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
 		"AND message_id >= ?3 AND (message_id <= ?4 OR ?4 = 0) "
-		"ORDER BY message_id ASC;");
+		"ORDER BY message_id ASC, (media_path != '') DESC, (thumb_path != '') DESC, kind DESC;");
 	if (!stmt.valid()) {
 		return {};
 	}
@@ -1171,7 +1171,7 @@ std::optional<AyuMessageBase> getArchivedMessage(
 		"entity_create_date, text, text_entities, media_kind, media_path, "
 		"thumb_path, mime_type, media_meta FROM archived_messages "
 		"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
-		"AND kind IN (0, 1) ORDER BY kind DESC LIMIT 1;");
+		"AND kind IN (0, 1) ORDER BY (media_path != '') DESC, (thumb_path != '') DESC, kind DESC LIMIT 1;");
 	if (!stmt.valid()) {
 		return std::nullopt;
 	}
@@ -1200,7 +1200,7 @@ QString getArchivedMediaAbsolutePath(
 			db,
 			"SELECT media_path, thumb_path FROM archived_messages "
 			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
-			"AND kind IN (0, 1) ORDER BY kind DESC LIMIT 1;");
+			"AND kind IN (0, 1) ORDER BY (media_path != '') DESC, (thumb_path != '') DESC, kind DESC LIMIT 1;");
 		if (!stmt.valid()) {
 			return {};
 		}

@@ -1492,6 +1492,50 @@ void AddRegistrationOrCreationButton(
 	});
 }
 
+void AddLocalNoteEditControls(
+		not_null<Window::SessionController*> controller,
+		not_null<PeerData*> peer,
+		TextWithLabel &localNote,
+		const auto &fitLabelToButton) {
+	const auto editButton = Ui::CreateChild<Ui::IconButton>(
+		localNote.text->parentWidget(),
+		st::infoProfileLabeledButtonLocalNote);
+	const auto rightSkip = st::infoProfileLabeledButtonQrRightSkip;
+	fitLabelToButton(editButton, localNote.text, rightSkip);
+	fitLabelToButton(editButton, localNote.subtext, rightSkip);
+	editButton->setClickedCallback([=] {
+		AyuLocalExtras::ShowPeerNoteBox(controller, peer);
+	});
+
+	localNote.text->setContextMenuHook([=, raw = localNote.text](
+			Ui::FlatLabel::ContextMenuRequest request) {
+		raw->fillContextMenu(request);
+		const auto addAction = Ui::Menu::CreateAddActionCallback(
+			request.menu);
+		addAction({
+			.text = tr::ayu_LocalNoteEditMenu(tr::now),
+			.handler = [=] {
+				AyuLocalExtras::ShowPeerNoteBox(controller, peer);
+			},
+			.icon = &st::menuIconEdit,
+		});
+		addAction({
+			.text = tr::lng_delete_note(tr::now),
+			.handler = [=] {
+				const auto userId = ID(
+					peer->session().userId().bare & PeerId::kChatTypeMask);
+				AyuLocalExtras::setPeerNote(
+					userId,
+					getDialogIdFromPeer(peer),
+					QString());
+				controller->showToast(tr::ayu_LocalNoteDeletedToast(tr::now));
+			},
+			.icon = &st::menuIconDelete,
+			.isAttention = true,
+		});
+	});
+}
+
 BlockPart DetailsFiller::makeInfo() {
 	const auto parent = _blocks.layout();
 	auto wrap = object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
@@ -1925,10 +1969,7 @@ BlockPart DetailsFiller::makeInfo() {
 			auto localNote = addInfoLine(
 				tr::ayu_LocalNoteLabel(),
 				AyuLocalExtras::PeerNoteValue(user));
-			localNote.text->setClickHandlerFilter([=](auto &&...) {
-				AyuLocalExtras::ShowPeerNoteBox(controller, user);
-				return false;
-			});
+			AddLocalNoteEditControls(controller, user, localNote, fitLabelToButton);
 		}
 	} else {
 		const auto topicRootId = _topic ? _topic->rootId() : 0;
@@ -2050,10 +2091,7 @@ BlockPart DetailsFiller::makeInfo() {
 			auto localNote = addInfoLine(
 				tr::ayu_LocalNoteLabel(),
 				AyuLocalExtras::PeerNoteValue(_peer));
-			localNote.text->setClickHandlerFilter([=, peer = _peer](auto &&...) {
-				AyuLocalExtras::ShowPeerNoteBox(controller, peer);
-				return false;
-			});
+			AddLocalNoteEditControls(controller, _peer, localNote, fitLabelToButton);
 		}
 
 		if (_topic) {

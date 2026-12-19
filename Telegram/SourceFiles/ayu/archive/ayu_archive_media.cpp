@@ -23,9 +23,11 @@
 #include "data/data_session.h"
 #include "data/data_streaming.h"
 #include "data/data_types.h"
+#include "data/data_user.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_components.h"
+#include "lang/lang_keys.h"
 #include "lang_auto.h"
 #include "main/main_session.h"
 #include "media/streaming/media_streaming_reader.h"
@@ -47,6 +49,7 @@
 #include <QtCore/QMimeDatabase>
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1297,7 +1300,13 @@ HistoryItem *buildArchivedHistoryItem(
 	if (!fromId) {
 		return nullptr;
 	}
-	const auto bare = uint64(fromId);
+	const auto bare = uint64(std::abs(fromId));
+	if (fromId < 0) {
+		if (const auto channel = owner->channelLoaded(ChannelId(bare))) {
+			return channel;
+		}
+		return owner->chatLoaded(ChatId(bare));
+	}
 	if (const auto user = owner->userLoaded(UserId(bare))) {
 		return user;
 	}
@@ -1337,7 +1346,7 @@ HistoryItem *buildArchivedHistoryItem(
 		not_null<History*> history,
 		const AyuMessageBase &record) {
 	const auto owner = &history->owner();
-	const auto from = ResolveSenderPeer(owner, record.fromId);
+	auto from = ResolveSenderPeer(owner, record.fromId);
 	const auto msgDate = TimeId(record.date
 		? record.date
 		: (record.entityCreateDate
@@ -1368,6 +1377,13 @@ HistoryItem *buildArchivedHistoryItem(
 	}
 
 	auto flags = RestoredMessageFlags(record.flags, from != nullptr);
+	if ((flags & MessageFlag::Outgoing) && !from && history->peer->isUser()) {
+		from = history->session().user();
+		flags |= MessageFlag::HasFromId;
+	}
+	if (record.replyMessageId > 0) {
+		flags |= MessageFlag::HasReplyInfo;
+	}
 	if (!postAuthor.isEmpty()) {
 		flags |= MessageFlag::HasPostAuthor;
 	}
@@ -1464,6 +1480,9 @@ HistoryItem *buildArchivedHistoryItem(
 				textAndEntities.append(Ui::Text::Italic(fallback));
 			}
 		}
+	}
+	if (textAndEntities.empty()) {
+		textAndEntities = Ui::Text::Italic(tr::lng_message_empty(tr::now));
 	}
 	return history->makeMessage(
 		std::move(fields),
@@ -1695,6 +1714,18 @@ void restoreExpiredMedia(
 			return;
 		}
 	}
+	const auto fallback = FallbackLabelForMedia(meta);
+	if (!fallback.isEmpty()) {
+		if (caption.empty()) {
+			caption = Ui::Text::Italic(fallback);
+		} else {
+			caption.append(u"\n"_q);
+			caption.append(Ui::Text::Italic(fallback));
+		}
+	} else if (caption.empty()) {
+		caption = Ui::Text::Italic(tr::lng_message_empty(tr::now));
+	}
+	item->applyArchivedMedia(nullptr, caption, hint);
 }
 
 namespace {
@@ -1761,7 +1792,7 @@ TextWithEntities buildEditDiffText(
 			added.entities.push_back(EntityInText(
 				EntityType::Underline,
 				0,
-				added.text.size()));
+				int(added.text.size())));
 			result.append(std::move(added));
 			pendingAdded.clear();
 		}

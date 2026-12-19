@@ -140,3 +140,23 @@ ayuWidgetRunButton: RoundButton(defaultLightButton) {
 }
 
 ayuContactsMutualIndicatorSkip: 5px;
+
+infoProfileLabeledButtonLocalNote: IconButton(defaultIconButton) {
+	width: 34px;
+	height: 34px;
+	icon: icon {{ "menu/edit", windowActiveTextFg }};
+	iconOver: icon {{ "menu/edit", windowActiveTextFg }};
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 34px;
+	ripple: defaultRippleAnimation;
+}
+
+ayuBookmarkRemoveButton: IconButton(defaultIconButton) {
+	width: 40px;
+	height: 40px;
+	icon: icon {{ "menu/delete", menuIconFg }};
+	iconOver: icon {{ "menu/delete", menuIconFgOver }};
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}

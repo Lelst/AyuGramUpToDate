@@ -14,6 +14,7 @@
 
 class History;
 class HistoryItem;
+class MTPDmessage;
 class PeerData;
 struct TextWithEntities;
 

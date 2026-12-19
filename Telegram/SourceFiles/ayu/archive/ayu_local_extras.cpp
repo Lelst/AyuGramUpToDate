@@ -32,6 +32,7 @@
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 
+#include "styles/style_ayu_styles.h"
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
@@ -710,7 +711,8 @@ void ShowBookmarksBox(not_null<Window::SessionController*> controller) {
 							tr::ayu_LocalBookmarksEmpty(),
 							st::boxLabel),
 						st::boxRowPadding));
-				list->resizeToWidth(st::boxWideWidth);
+				list->resizeToWidth(
+					list->width() > 0 ? list->width() : st::boxWideWidth);
 				return;
 			}
 			const auto locale = QLocale();
@@ -751,8 +753,7 @@ void ShowBookmarksBox(not_null<Window::SessionController*> controller) {
 
 				const auto removeBtn = Ui::CreateChild<Ui::IconButton>(
 					rowWrap,
-					st::defaultIconButton);
-				removeBtn->setIconOverride(&st::menuIconDelete);
+					st::ayuBookmarkRemoveButton);
 				removeBtn->setClickedCallback([id = entry.id] {
 					removeBookmark(id);
 				});
@@ -781,15 +782,18 @@ void ShowBookmarksBox(not_null<Window::SessionController*> controller) {
 						0,
 						width - pad * 2 - btnSize.width() - st::normalFont->spacew * 2);
 					inner->resizeToWidth(textW);
-					inner->moveToLeft(pad, st::boxLittleSkip);
-					const auto h = inner->height() + st::boxLittleSkip * 2;
+					const auto h = std::max(
+						inner->height() + st::boxLittleSkip * 2,
+						btnSize.height() + st::boxLittleSkip * 2);
+					inner->moveToLeft(pad, (h - inner->height()) / 2);
 					rowWrap->resize(width, h);
 					removeBtn->moveToRight(
 						pad,
 						(h - btnSize.height()) / 2);
 				}, rowWrap->lifetime());
 			}
-			list->resizeToWidth(st::boxWideWidth);
+			list->resizeToWidth(
+				list->width() > 0 ? list->width() : st::boxWideWidth);
 		};
 
 		search->entity()->changes(
