@@ -1,9 +1,9 @@
-// This is the source code of AyuGram for Desktop.
+// This file is a custom addition to AyuGramUpToDate (AyuGram Desktop fork).
 //
-// We do not and cannot prevent the use of our code,
-// but be respectful and credit the original author.
+// Licensed under the GNU General Public License v3.0 (same as the project).
+// Written with the assistance of an LLM.
 //
-// Copyright @Radolyn, 2026
+// Copyright @Lelst, 2026
 #include "ayu/archive/ayu_archive_media.h"
 
 #include "ayu/archive/ayu_archive.h"
