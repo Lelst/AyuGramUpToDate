@@ -9,7 +9,9 @@
 #include "api/api_attached_stickers.h"
 #include "apiwrap.h"
 #include "ayu/archive/ayu_archive.h"
+#include "ayu/ayu_settings.h"
 #include "ayu/data/ayu_database.h"
+#include "lang_auto.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/forward/ayu_forward.h"
 #include "ayu/ui/message_history/history_section.h"
@@ -890,7 +892,8 @@ void InnerWidget::addMessages(
 	auto &addToItems = up ? _items : newItemsForDownDirection;
 	addToItems.reserve(oldItemsCount + messages.size() * 2);
 
-	for (const auto &message : messages) {
+	for (auto idx = size_t(0); idx < messages.size(); ++idx) {
+		const auto &message = messages[idx];
 		const auto id = _itemId
 			? message.fakeId // viewing edited history
 			: ID(message.messageId); // viewing deleted messages
@@ -911,11 +914,17 @@ void InnerWidget::addMessages(
 			addToItems.push_back(std::move(item));
 			++count;
 		};
+		const auto compareNewerText = _itemId
+			? ((idx == 0)
+				? (editedItem() ? editedItem()->originalText().text : QString())
+				: QString::fromStdString(messages[idx - 1].text))
+			: QString();
 		GenerateItems(
 			this,
 			_history,
 			message,
-			addOne);
+			addOne,
+			compareNewerText);
 		if (count > 1) {
 			// Reverse the inner order of the added messages, because we load messages
 			// from bottom to top but inside one message they go from top to bottom.
@@ -1499,6 +1508,27 @@ void InnerWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 	}
 
 	if (actionItem) {
+		if (AyuSettings::getInstance().showArchiveFinderActions()) {
+			const auto itemIt = _itemIds.find(actionItem);
+			if (itemIt != _itemIds.end()) {
+				const auto userId = ID(
+					session().userId().bare & PeerId::kChatTypeMask);
+				const auto dialogId = getDialogIdFromPeer(_peer);
+				const auto archivedPath = _itemId
+					? AyuArchive::getArchivedMediaAbsolutePathByFakeId(
+						itemIt->second)
+					: AyuArchive::getArchivedMediaAbsolutePath(
+						userId,
+						dialogId,
+						itemIt->second);
+				if (!archivedPath.isEmpty()) {
+					_menu->addAction(
+						tr::ayu_ArchiveRevealInFinder(tr::now),
+						[=] { File::ShowInFolder(archivedPath); },
+						&st::menuIconShowInFolder);
+				}
+			}
+		}
 		if (_selected.contains(actionItemId)) {
 			_menu->addAction(tr::lng_context_forward_selected(tr::now), [=] {
 				forwardSelected();

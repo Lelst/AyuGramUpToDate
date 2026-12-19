@@ -86,6 +86,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/features/message_shot/message_shot.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "data/data_groups.h"
+#include "lang_auto.h"
 #include "styles/style_ayu_styles.h"
 
 
@@ -752,6 +753,14 @@ QString DateTooltipText(not_null<Element*> view) {
 			tr::now,
 			lt_date,
 			locale.toString(base::unixtime::parse(editedDate), format));
+	}
+	if (item->isDeleted()) {
+		if (const auto deletedAt = item->deletedAt()) {
+			dateText += '\n' + tr::ayu_DeletedAtDate(
+				tr::now,
+				lt_date,
+				locale.toString(base::unixtime::parse(deletedAt), format));
+		}
 	}
 	if (const auto forwarded = item->Get<HistoryMessageForwarded>()) {
 		if (!forwarded->story && forwarded->psaType.isEmpty()) {

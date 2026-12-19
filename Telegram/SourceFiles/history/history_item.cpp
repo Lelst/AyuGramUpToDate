@@ -95,6 +95,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/archive/ayu_archive.h"
+#include "ayu/archive/ayu_archive_media.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/features/filters/filters_controller.h"
 #include "ayu/features/message_shot/message_shot.h"
@@ -629,9 +630,16 @@ HistoryItem::HistoryItem(
 			|| (checked == MediaCheckResult::Good
 				&& media
 				&& ShowTtlMediaAsExpired(this, *media))) {
-		createServiceFromMtp(data);
-		setReactions(data.vreactions());
-		applyTTL(data);
+		if (AyuArchiveMedia::hasRestorableExpiredMedia(this)) {
+			createComponents(data);
+			AyuArchiveMedia::restoreExpiredMedia(this, data);
+			setReactions(data.vreactions());
+			applyTTL(data);
+		} else {
+			createServiceFromMtp(data);
+			setReactions(data.vreactions());
+			applyTTL(data);
+		}
 	} else if (checked == MediaCheckResult::HasStoryMention) {
 		setMedia(*data.vmedia());
 		createServiceFromMtp(data);
@@ -4467,6 +4475,31 @@ void HistoryItem::setDeleted() {
 
 bool HistoryItem::isDeleted() const {
 	return _deleted;
+}
+
+void HistoryItem::setDeletedAt(TimeId date) {
+	_deletedAt = date;
+}
+
+TimeId HistoryItem::deletedAt() const {
+	return _deletedAt;
+}
+
+bool HistoryItem::isRestoredFromArchive() const {
+	return _restoredFromArchive;
+}
+
+void HistoryItem::applyArchivedMedia(
+		std::unique_ptr<Data::Media> media,
+		const TextWithEntities &caption,
+		const QString &hint) {
+	_media = std::move(media);
+	_isServiceMessage = false;
+	_restoredFromArchive = true;
+	setText(caption);
+	if (!hint.isEmpty()) {
+		setAyuHint(hint);
+	}
 }
 
 bool HistoryItem::isBurnt() const {

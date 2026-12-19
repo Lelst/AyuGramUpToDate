@@ -7,7 +7,10 @@
 #include "ayu/archive/ayu_archive_media.h"
 
 #include "ayu/archive/ayu_archive.h"
+#include "ayu/ayu_settings.h"
+#include "ayu/utils/ayu_mapper.h"
 #include "ayu/utils/telegram_helpers.h"
+#include "api/api_text_entities.h"
 #include "base/timer.h"
 #include "base/unixtime.h"
 #include "core/file_location.h"
@@ -19,6 +22,7 @@
 #include "data/data_photo_media.h"
 #include "data/data_session.h"
 #include "data/data_streaming.h"
+#include "data/data_types.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_components.h"
@@ -42,6 +46,8 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QMimeDatabase>
 
+#include <algorithm>
+#include <limits>
 #include <map>
 #include <memory>
 
@@ -1186,6 +1192,605 @@ HistoryItem *buildArchivedHistoryItem(
 		}
 	}
 	return nullptr;
+}
+
+[[nodiscard]] DocumentData *CreateLocalDocumentFromPath(
+		not_null<History*> history,
+		uint64 syntheticId,
+		TimeId mediaDate,
+		const AyuArchive::MediaMeta &meta,
+		const QString &absMediaPath,
+		const QString &absThumbPath,
+		bool hasThumbFile) {
+	auto attributes = QVector<MTPDocumentAttribute>();
+	if (!meta.fileName.isEmpty()) {
+		attributes.push_back(
+			MTP_documentAttributeFilename(MTP_string(meta.fileName)));
+	}
+	const auto isWebmSticker = (meta.kind == AyuArchive::MediaKind::Sticker)
+		&& (meta.mimeType == u"video/webm"_q);
+	if (meta.kind == AyuArchive::MediaKind::Video
+		|| meta.kind == AyuArchive::MediaKind::VideoNote
+		|| isWebmSticker
+		|| (meta.kind == AyuArchive::MediaKind::Animation
+			&& meta.durationMs > 0)) {
+		auto videoFlags = MTPDdocumentAttributeVideo::Flags(0);
+		if (meta.kind == AyuArchive::MediaKind::VideoNote) {
+			videoFlags |= MTPDdocumentAttributeVideo::Flag::f_round_message;
+		}
+		videoFlags |= MTPDdocumentAttributeVideo::Flag::f_supports_streaming;
+		attributes.push_back(MTP_documentAttributeVideo(
+			MTP_flags(videoFlags),
+			MTP_double(meta.durationMs / 1000.),
+			MTP_int(meta.width),
+			MTP_int(meta.height),
+			MTPint(),
+			MTPdouble(),
+			MTPstring()));
+	} else if (meta.width > 0 && meta.height > 0) {
+		attributes.push_back(MTP_documentAttributeImageSize(
+			MTP_int(meta.width),
+			MTP_int(meta.height)));
+	}
+	if (meta.kind == AyuArchive::MediaKind::Animation) {
+		attributes.push_back(MTP_documentAttributeAnimated());
+	} else if (meta.kind == AyuArchive::MediaKind::Sticker) {
+		attributes.push_back(MTP_documentAttributeSticker(
+			MTP_flags(0),
+			MTP_string(meta.stickerAlt),
+			MTP_inputStickerSetEmpty(),
+			MTPMaskCoords()));
+	} else if (meta.kind == AyuArchive::MediaKind::Voice) {
+		auto audioFlags = MTPDdocumentAttributeAudio::Flags(
+			MTPDdocumentAttributeAudio::Flag::f_voice);
+		if (!meta.waveform5bit.isEmpty()) {
+			audioFlags |= MTPDdocumentAttributeAudio::Flag::f_waveform;
+		}
+		attributes.push_back(MTP_documentAttributeAudio(
+			MTP_flags(audioFlags),
+			MTP_int(int(meta.durationMs / 1000)),
+			MTPstring(),
+			MTPstring(),
+			meta.waveform5bit.isEmpty()
+				? MTPstring()
+				: MTP_bytes(meta.waveform5bit)));
+	} else if (meta.kind == AyuArchive::MediaKind::Audio) {
+		auto audioFlags = MTPDdocumentAttributeAudio::Flags(0);
+		if (!meta.songTitle.isEmpty()) {
+			audioFlags |= MTPDdocumentAttributeAudio::Flag::f_title;
+		}
+		if (!meta.songPerformer.isEmpty()) {
+			audioFlags |= MTPDdocumentAttributeAudio::Flag::f_performer;
+		}
+		attributes.push_back(MTP_documentAttributeAudio(
+			MTP_flags(audioFlags),
+			MTP_int(int(meta.durationMs / 1000)),
+			MTP_string(meta.songTitle),
+			MTP_string(meta.songPerformer),
+			MTPstring()));
+	}
+
+	const auto thumb = hasThumbFile
+		? LoadThumbFromPath(absThumbPath)
+		: ImageWithLocation();
+	const auto fileSize = QFileInfo(absMediaPath).size();
+	const auto doc = history->owner().document(
+		DocumentId(syntheticId),
+		0,
+		QByteArray(),
+		mediaDate,
+		attributes,
+		meta.mimeType,
+		InlineImageLocation(),
+		thumb,
+		ImageWithLocation(),
+		false,
+		0,
+		fileSize);
+	doc->setLocation(Core::FileLocation(absMediaPath));
+	return doc;
+}
+
+[[nodiscard]] PeerData *ResolveSenderPeer(
+		not_null<Data::Session*> owner,
+		ID fromId) {
+	if (!fromId) {
+		return nullptr;
+	}
+	const auto bare = uint64(fromId);
+	if (const auto user = owner->userLoaded(UserId(bare))) {
+		return user;
+	}
+	if (const auto channel = owner->channelLoaded(ChannelId(bare))) {
+		return channel;
+	}
+	return owner->chatLoaded(ChatId(bare));
+}
+
+[[nodiscard]] MessageFlags RestoredMessageFlags(int ayuFlags, bool hasFrom) {
+	constexpr auto kMessageFlagOut = 0x00000002;
+	constexpr auto kMessageFlagHasFromId = 0x00000100;
+	constexpr auto kMessageFlagIsPost = 0x00004000;
+	constexpr auto kMessageFlagHasPostAuthor = 0x00010000;
+	constexpr auto kMessageFlagInvertMedia = 0x08000000;
+
+	auto flags = MessageFlags();
+	if (ayuFlags & kMessageFlagOut) {
+		flags |= MessageFlag::Outgoing;
+	}
+	if (ayuFlags & kMessageFlagIsPost) {
+		flags |= MessageFlag::Post;
+	}
+	if ((ayuFlags & kMessageFlagHasFromId) || hasFrom) {
+		flags |= MessageFlag::HasFromId;
+	}
+	if (ayuFlags & kMessageFlagHasPostAuthor) {
+		flags |= MessageFlag::HasPostAuthor;
+	}
+	if (ayuFlags & kMessageFlagInvertMedia) {
+		flags |= MessageFlag::InvertMedia;
+	}
+	return flags;
+}
+
+[[nodiscard]] HistoryItem *BuildInlineDeletedItem(
+		not_null<History*> history,
+		const AyuMessageBase &record) {
+	const auto owner = &history->owner();
+	const auto from = ResolveSenderPeer(owner, record.fromId);
+	const auto msgDate = TimeId(record.date
+		? record.date
+		: (record.entityCreateDate
+			? record.entityCreateDate
+			: base::unixtime::now()));
+	const auto meta = AyuArchive::DeserializeMediaMeta(
+		record.documentSerialized);
+
+	auto textAndEntities = tr::marked(QString::fromStdString(record.text));
+	if (!record.textEntities.empty()) {
+		const auto entities = AyuMapper::deserializeTextWithEntities(
+			record.textEntities);
+		textAndEntities.entities = Api::EntitiesFromMTP(
+			&history->session(),
+			entities.v);
+	}
+
+	auto postAuthor = QString::fromStdString(record.postAuthor);
+	if (meta.isViewOnce) {
+		AppendTag(postAuthor, tr::ayu_ArchiveViewOnceTag(tr::now));
+	} else if (meta.ttlSeconds > 0) {
+		AppendTag(
+			postAuthor,
+			tr::ayu_ArchiveSelfDestructTag(
+				tr::now,
+				lt_count,
+				meta.ttlSeconds));
+	}
+
+	auto flags = RestoredMessageFlags(record.flags, from != nullptr);
+	if (!postAuthor.isEmpty()) {
+		flags |= MessageFlag::HasPostAuthor;
+	}
+
+	auto fields = HistoryItemCommonFields{
+		.id = MsgId(record.messageId),
+		.flags = flags,
+		.from = from ? from->id : PeerId(),
+		.replyTo = (record.replyMessageId > 0)
+			? FullReplyTo{ .messageId = FullMsgId(
+				history->peer->id,
+				MsgId(record.replyMessageId)) }
+			: FullReplyTo(),
+		.date = msgDate,
+		.postAuthor = postAuthor,
+		.groupedId = uint64(record.groupedId),
+	};
+
+	const auto absMediaPath = AyuArchive::absolutePath(
+		QString::fromStdString(record.mediaPath));
+	const auto absThumbPath = AyuArchive::absolutePath(
+		QString::fromStdString(record.hqThumbPath));
+	const auto hasMediaFile = !absMediaPath.isEmpty()
+		&& QFileInfo::exists(absMediaPath)
+		&& (QFileInfo(absMediaPath).size() > 0);
+	const auto hasThumbFile = !absThumbPath.isEmpty()
+		&& QFileInfo::exists(absThumbPath)
+		&& (QFileInfo(absThumbPath).size() > 0);
+	const auto syntheticId = AyuArchive::syntheticMediaId(
+		record.fakeId ? record.fakeId : record.messageId);
+
+	if (meta.kind == AyuArchive::MediaKind::Photo) {
+		const auto path = hasMediaFile
+			? absMediaPath
+			: (hasThumbFile ? absThumbPath : QString());
+		if (const auto photo = CreateLocalPhotoFromPath(
+				history,
+				syntheticId,
+				msgDate,
+				path)) {
+			if (!hasMediaFile && hasThumbFile) {
+				if (!textAndEntities.empty()) {
+					textAndEntities.append(u"\n"_q);
+				}
+				textAndEntities.append(Ui::Text::Italic(
+					tr::ayu_ArchivePreviewOnlyNote(tr::now)));
+			}
+			return history->makeMessage(
+				std::move(fields),
+				photo,
+				textAndEntities);
+		}
+	} else if (meta.kind != AyuArchive::MediaKind::None && hasMediaFile) {
+		const auto doc = CreateLocalDocumentFromPath(
+			history,
+			syntheticId,
+			msgDate,
+			meta,
+			absMediaPath,
+			absThumbPath,
+			hasThumbFile);
+		return history->makeMessage(
+			std::move(fields),
+			doc,
+			textAndEntities);
+	} else if (meta.kind != AyuArchive::MediaKind::None && hasThumbFile) {
+		if (const auto photo = CreateLocalPhotoFromPath(
+				history,
+				syntheticId,
+				msgDate,
+				absThumbPath)) {
+			const auto label = FallbackLabelForMedia(meta);
+			const auto noteText = label.isEmpty()
+				? tr::ayu_ArchivePreviewOnlyNote(tr::now)
+				: (label + u" · "_q + tr::ayu_ArchivePreviewOnlyNote(tr::now));
+			if (!textAndEntities.empty()) {
+				textAndEntities.append(u"\n"_q);
+			}
+			textAndEntities.append(Ui::Text::Italic(noteText));
+			return history->makeMessage(
+				std::move(fields),
+				photo,
+				textAndEntities);
+		}
+	}
+
+	if (meta.kind != AyuArchive::MediaKind::None) {
+		const auto fallback = FallbackLabelForMedia(meta);
+		if (!fallback.isEmpty()) {
+			if (textAndEntities.empty()) {
+				textAndEntities = Ui::Text::Italic(fallback);
+			} else {
+				textAndEntities.append(u"\n"_q);
+				textAndEntities.append(Ui::Text::Italic(fallback));
+			}
+		}
+	}
+	return history->makeMessage(
+		std::move(fields),
+		textAndEntities,
+		MTP_messageMediaEmpty());
+}
+
+void injectArchivedMessagesIntoSlice(
+		not_null<History*> history,
+		std::vector<MsgId> &messageIds,
+		MsgRange noSkipRange,
+		std::optional<int> &fullCount) {
+	if (!AyuSettings::getInstance().saveDeletedMessages()) {
+		return;
+	}
+	const auto userId = ID(
+		history->session().userId().bare & PeerId::kChatTypeMask);
+	const auto dialogId = getDialogIdFromPeer(history->peer);
+	const auto minId = ID(std::max(1LL, long long(noSkipRange.from.bare)));
+	const auto maxId = (noSkipRange.till == ServerMaxMsgId)
+		? ID(0)
+		: ID(noSkipRange.till.bare);
+	const auto archived = AyuArchive::getDeletedMessagesInRange(
+		userId,
+		dialogId,
+		minId,
+		maxId);
+	if (archived.empty()) {
+		return;
+	}
+
+	auto existing = base::flat_set<MsgId>(messageIds.begin(), messageIds.end());
+	auto injected = 0;
+	for (const auto &record : archived) {
+		const auto msgId = MsgId(record.messageId);
+		if (!IsServerMsgId(msgId)
+			|| existing.contains(msgId)
+			|| msgId < noSkipRange.from
+			|| msgId > noSkipRange.till) {
+			continue;
+		}
+		auto item = history->owner().message(history->peer->id, msgId);
+		if (!item) {
+			item = BuildInlineDeletedItem(history, record);
+		}
+		if (!item) {
+			continue;
+		}
+		if (!item->isDeleted()) {
+			item->setDeleted();
+			item->markDeletedAnimated();
+		}
+		if (record.entityCreateDate > 0) {
+			item->setDeletedAt(TimeId(record.entityCreateDate));
+		}
+		messageIds.push_back(msgId);
+		existing.emplace(msgId);
+		++injected;
+	}
+	if (injected > 0) {
+		ranges::sort(messageIds);
+		if (fullCount.has_value()) {
+			*fullCount = int(std::min<int64>(
+				int64(*fullCount) + injected,
+				std::numeric_limits<int>::max()));
+		}
+	}
+}
+
+bool hasRestorableExpiredMedia(not_null<HistoryItem*> item) {
+	if (!AyuSettings::getInstance().saveDeletedMessages()) {
+		return false;
+	}
+	const auto userId = ID(
+		item->history()->session().userId().bare & PeerId::kChatTypeMask);
+	const auto dialogId = getDialogIdFromPeer(item->history()->peer);
+	const auto record = AyuArchive::getArchivedMessage(
+		userId,
+		dialogId,
+		item->id.bare);
+	if (!record) {
+		return false;
+	}
+	const auto meta = AyuArchive::DeserializeMediaMeta(
+		record->documentSerialized);
+	if (meta.kind == AyuArchive::MediaKind::None) {
+		return false;
+	}
+	const auto absMediaPath = AyuArchive::absolutePath(
+		QString::fromStdString(record->mediaPath));
+	const auto absThumbPath = AyuArchive::absolutePath(
+		QString::fromStdString(record->hqThumbPath));
+	const auto hasMedia = !absMediaPath.isEmpty()
+		&& QFileInfo::exists(absMediaPath)
+		&& (QFileInfo(absMediaPath).size() > 0);
+	const auto hasThumb = !absThumbPath.isEmpty()
+		&& QFileInfo::exists(absThumbPath)
+		&& (QFileInfo(absThumbPath).size() > 0);
+	return hasMedia || hasThumb;
+}
+
+void restoreExpiredMedia(
+		not_null<HistoryItem*> item,
+		const MTPDmessage &data) {
+	const auto history = item->history();
+	const auto userId = ID(
+		history->session().userId().bare & PeerId::kChatTypeMask);
+	const auto dialogId = getDialogIdFromPeer(history->peer);
+	const auto record = AyuArchive::getArchivedMessage(
+		userId,
+		dialogId,
+		item->id.bare);
+	if (!record) {
+		return;
+	}
+	const auto meta = AyuArchive::DeserializeMediaMeta(
+		record->documentSerialized);
+	if (meta.kind == AyuArchive::MediaKind::None) {
+		return;
+	}
+	const auto absMediaPath = AyuArchive::absolutePath(
+		QString::fromStdString(record->mediaPath));
+	const auto absThumbPath = AyuArchive::absolutePath(
+		QString::fromStdString(record->hqThumbPath));
+	const auto hasMediaFile = !absMediaPath.isEmpty()
+		&& QFileInfo::exists(absMediaPath)
+		&& (QFileInfo(absMediaPath).size() > 0);
+	const auto hasThumbFile = !absThumbPath.isEmpty()
+		&& QFileInfo::exists(absThumbPath)
+		&& (QFileInfo(absThumbPath).size() > 0);
+	const auto mediaDate = TimeId(record->date
+		? record->date
+		: (data.vdate().v ? data.vdate().v : base::unixtime::now()));
+	const auto syntheticId = AyuArchive::syntheticMediaId(
+		record->fakeId ? record->fakeId : record->messageId);
+
+	auto caption = TextWithEntities{
+		qs(data.vmessage()),
+		Api::EntitiesFromMTP(
+			&history->session(),
+			data.ventities().value_or_empty()),
+	};
+	if (caption.empty() && !record->text.empty()) {
+		caption = tr::marked(QString::fromStdString(record->text));
+		if (!record->textEntities.empty()) {
+			const auto entities = AyuMapper::deserializeTextWithEntities(
+				record->textEntities);
+			caption.entities = Api::EntitiesFromMTP(
+				&history->session(),
+				entities.v);
+		}
+	}
+
+	auto hint = QString();
+	if (meta.isViewOnce) {
+		hint = tr::ayu_ArchiveViewOnceTag(tr::now);
+	} else if (meta.ttlSeconds > 0) {
+		hint = tr::ayu_ArchiveSelfDestructTag(
+			tr::now,
+			lt_count,
+			meta.ttlSeconds);
+	}
+
+	if (meta.kind == AyuArchive::MediaKind::Photo) {
+		const auto path = hasMediaFile
+			? absMediaPath
+			: (hasThumbFile ? absThumbPath : QString());
+		if (const auto photo = CreateLocalPhotoFromPath(
+				history,
+				syntheticId,
+				mediaDate,
+				path)) {
+			if (!hasMediaFile && hasThumbFile) {
+				if (!caption.empty()) {
+					caption.append(u"\n"_q);
+				}
+				caption.append(Ui::Text::Italic(
+					tr::ayu_ArchivePreviewOnlyNote(tr::now)));
+			}
+			item->applyArchivedMedia(
+				std::make_unique<Data::MediaPhoto>(
+					item,
+					photo,
+					Data::MediaPhoto::Args()),
+				caption,
+				hint);
+			return;
+		}
+	} else if (hasMediaFile) {
+		const auto doc = CreateLocalDocumentFromPath(
+			history,
+			syntheticId,
+			mediaDate,
+			meta,
+			absMediaPath,
+			absThumbPath,
+			hasThumbFile);
+		item->applyArchivedMedia(
+			std::make_unique<Data::MediaFile>(
+				item,
+				doc,
+				Data::MediaFile::Args{
+					.skipPremiumEffect = !history->session().premium(),
+				}),
+			caption,
+			hint);
+		return;
+	} else if (hasThumbFile) {
+		if (const auto photo = CreateLocalPhotoFromPath(
+				history,
+				syntheticId,
+				mediaDate,
+				absThumbPath)) {
+			const auto label = FallbackLabelForMedia(meta);
+			const auto noteText = label.isEmpty()
+				? tr::ayu_ArchivePreviewOnlyNote(tr::now)
+				: (label + u" · "_q + tr::ayu_ArchivePreviewOnlyNote(tr::now));
+			if (!caption.empty()) {
+				caption.append(u"\n"_q);
+			}
+			caption.append(Ui::Text::Italic(noteText));
+			item->applyArchivedMedia(
+				std::make_unique<Data::MediaPhoto>(
+					item,
+					photo,
+					Data::MediaPhoto::Args()),
+				caption,
+				hint);
+			return;
+		}
+	}
+}
+
+namespace {
+
+[[nodiscard]] std::vector<QString> TokenizeForDiff(const QString &text) {
+	auto tokens = std::vector<QString>();
+	const auto len = int(text.size());
+	for (auto i = 0; i < len;) {
+		const auto isSpace = text[i].isSpace();
+		const auto start = i;
+		while (i < len && text[i].isSpace() == isSpace) {
+			++i;
+		}
+		tokens.push_back(text.mid(start, i - start));
+	}
+	return tokens;
+}
+
+} // namespace
+
+TextWithEntities buildEditDiffText(
+		const TextWithEntities &oldText,
+		const QString &newerText) {
+	constexpr auto kMaxDiffTokens = 400;
+	if (oldText.text.isEmpty()
+		|| newerText.isEmpty()
+		|| oldText.text == newerText) {
+		return oldText;
+	}
+	const auto a = TokenizeForDiff(oldText.text);
+	const auto b = TokenizeForDiff(newerText);
+	const auto n = int(a.size());
+	const auto m = int(b.size());
+	if (n == 0 || m == 0 || n > kMaxDiffTokens || m > kMaxDiffTokens) {
+		return oldText;
+	}
+
+	const auto cols = m + 1;
+	auto dp = std::vector<int>((n + 1) * cols, 0);
+	for (auto i = n - 1; i >= 0; --i) {
+		for (auto j = m - 1; j >= 0; --j) {
+			if (a[i] == b[j]) {
+				dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)] + 1;
+			} else {
+				dp[i * cols + j] = std::max(
+					dp[(i + 1) * cols + j],
+					dp[i * cols + (j + 1)]);
+			}
+		}
+	}
+
+	auto result = TextWithEntities();
+	auto i = 0;
+	auto j = 0;
+	auto pendingRemoved = QString();
+	auto pendingAdded = QString();
+	const auto flushPending = [&] {
+		if (!pendingRemoved.isEmpty()) {
+			result.append(Ui::Text::StrikeOut(pendingRemoved));
+			pendingRemoved.clear();
+		}
+		if (!pendingAdded.isEmpty()) {
+			auto added = Ui::Text::Bold(pendingAdded);
+			added.entities.push_back(EntityInText(
+				EntityType::Underline,
+				0,
+				added.text.size()));
+			result.append(std::move(added));
+			pendingAdded.clear();
+		}
+	};
+
+	while (i < n && j < m) {
+		if (a[i] == b[j]) {
+			flushPending();
+			result.append(a[i]);
+			++i;
+			++j;
+		} else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
+			pendingRemoved.append(a[i]);
+			++i;
+		} else {
+			pendingAdded.append(b[j]);
+			++j;
+		}
+	}
+	while (i < n) {
+		pendingRemoved.append(a[i]);
+		++i;
+	}
+	while (j < m) {
+		pendingAdded.append(b[j]);
+		++j;
+	}
+	flushPending();
+	return result;
 }
 
 } // namespace AyuArchiveMedia

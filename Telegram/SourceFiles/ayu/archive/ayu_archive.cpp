@@ -7,6 +7,7 @@
 #include "ayu/archive/ayu_archive.h"
 
 #include "ayu/archive/ayu_archive_media.h"
+#include "ayu/ayu_settings.h"
 #include "ayu/libs/json.hpp"
 #include "ayu/libs/sqlite/sqlite3.h"
 #include "ayu/utils/ayu_mapper.h"
@@ -783,8 +784,34 @@ bool shouldSaveEdit(
 	return HasItemMediaChanged(existing, edit);
 }
 
+[[nodiscard]] int64 ArchiveStorageBytes() {
+	auto total = DirectorySizeBytes(rootPath() + u"/media"_q);
+	for (const auto &suffix : { u""_q, u"-wal"_q, u"-shm"_q }) {
+		const auto path = DatabaseFilePath() + suffix;
+		const auto info = QFileInfo(path);
+		if (info.exists() && info.isFile()) {
+			total += info.size();
+		}
+	}
+	return total;
+}
+
+bool isPeerArchiveAllowed(not_null<PeerData*> peer) {
+	const auto &settings = AyuSettings::getInstance();
+	if (peer->asUser()) {
+		return settings.archivePrivateChats();
+	}
+	if (const auto channel = peer->asChannel()) {
+		return channel->isMegagroup()
+			? settings.archiveGroups()
+			: settings.archiveChannels();
+	}
+	return settings.archiveGroups();
+}
+
 void archiveDeletedMessage(not_null<HistoryItem*> item) {
-	if (!isMessageSavable(item)) {
+	if (!isMessageSavable(item)
+		|| !isPeerArchiveAllowed(item->history()->peer)) {
 		return;
 	}
 	const auto meta = ExtractMediaMeta(item);
@@ -862,7 +889,9 @@ void archiveDeletedMessage(not_null<HistoryItem*> item) {
 }
 
 void archiveTtlMedia(not_null<HistoryItem*> item) {
-	if (!isMessageSavable(item)) {
+	if (!isMessageSavable(item)
+		|| !AyuSettings::getInstance().archiveViewOnceMedia()
+		|| !isPeerArchiveAllowed(item->history()->peer)) {
 		return;
 	}
 	const auto media = item->media();
@@ -929,6 +958,9 @@ void archiveTtlMedia(not_null<HistoryItem*> item) {
 }
 
 void archiveEditedMessage(not_null<HistoryItem*> item) {
+	if (!isPeerArchiveAllowed(item->history()->peer)) {
+		return;
+	}
 	const auto meta = ExtractMediaMeta(item);
 	const auto text = item->originalText().text;
 	if (text.isEmpty() && meta.kind == MediaKind::None) {
@@ -1089,6 +1121,141 @@ std::vector<AyuMessageBase> getDeletedMessages(
 	return result;
 }
 
+std::vector<AyuMessageBase> getDeletedMessagesInRange(
+		ID userId,
+		ID dialogId,
+		ID minMsgId,
+		ID maxMsgId) {
+	std::lock_guard lock(gArchiveMutex);
+	const auto db = EnsureDatabaseLocked(false);
+	if (!db) {
+		return {};
+	}
+	Statement stmt(
+		db,
+		"SELECT id, user_id, dialog_id, grouped_id, peer_id, from_id, "
+		"topic_id, message_id, date, flags, edit_date, views, post_author, "
+		"entity_create_date, text, text_entities, media_kind, media_path, "
+		"thumb_path, mime_type, media_meta FROM archived_messages "
+		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
+		"AND message_id >= ?3 AND (message_id <= ?4 OR ?4 = 0) "
+		"ORDER BY message_id ASC;");
+	if (!stmt.valid()) {
+		return {};
+	}
+	sqlite3_bind_int64(stmt.get(), 1, userId);
+	sqlite3_bind_int64(stmt.get(), 2, dialogId);
+	sqlite3_bind_int64(stmt.get(), 3, minMsgId);
+	sqlite3_bind_int64(stmt.get(), 4, maxMsgId);
+
+	auto result = std::vector<AyuMessageBase>();
+	while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+		result.push_back(ReadMessageRow(stmt.get()));
+	}
+	return result;
+}
+
+std::optional<AyuMessageBase> getArchivedMessage(
+		ID userId,
+		ID dialogId,
+		ID messageId) {
+	std::lock_guard lock(gArchiveMutex);
+	const auto db = EnsureDatabaseLocked(false);
+	if (!db) {
+		return std::nullopt;
+	}
+	Statement stmt(
+		db,
+		"SELECT id, user_id, dialog_id, grouped_id, peer_id, from_id, "
+		"topic_id, message_id, date, flags, edit_date, views, post_author, "
+		"entity_create_date, text, text_entities, media_kind, media_path, "
+		"thumb_path, mime_type, media_meta FROM archived_messages "
+		"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
+		"AND kind IN (0, 1) ORDER BY kind DESC LIMIT 1;");
+	if (!stmt.valid()) {
+		return std::nullopt;
+	}
+	sqlite3_bind_int64(stmt.get(), 1, userId);
+	sqlite3_bind_int64(stmt.get(), 2, dialogId);
+	sqlite3_bind_int64(stmt.get(), 3, messageId);
+	if (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+		return ReadMessageRow(stmt.get());
+	}
+	return std::nullopt;
+}
+
+QString getArchivedMediaAbsolutePath(
+		ID userId,
+		ID dialogId,
+		ID messageId) {
+	auto mediaRel = QString();
+	auto thumbRel = QString();
+	{
+		std::lock_guard lock(gArchiveMutex);
+		const auto db = EnsureDatabaseLocked(false);
+		if (!db) {
+			return {};
+		}
+		Statement stmt(
+			db,
+			"SELECT media_path, thumb_path FROM archived_messages "
+			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
+			"AND kind IN (0, 1) ORDER BY kind DESC LIMIT 1;");
+		if (!stmt.valid()) {
+			return {};
+		}
+		sqlite3_bind_int64(stmt.get(), 1, userId);
+		sqlite3_bind_int64(stmt.get(), 2, dialogId);
+		sqlite3_bind_int64(stmt.get(), 3, messageId);
+		if (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+			mediaRel = ReadQString(stmt.get(), 0);
+			thumbRel = ReadQString(stmt.get(), 1);
+		}
+	}
+	const auto mediaAbs = absolutePath(mediaRel);
+	if (!mediaAbs.isEmpty() && QFileInfo::exists(mediaAbs)) {
+		return mediaAbs;
+	}
+	const auto thumbAbs = absolutePath(thumbRel);
+	if (!thumbAbs.isEmpty() && QFileInfo::exists(thumbAbs)) {
+		return thumbAbs;
+	}
+	return {};
+}
+
+QString getArchivedMediaAbsolutePathByFakeId(ID fakeId) {
+	auto mediaRel = QString();
+	auto thumbRel = QString();
+	{
+		std::lock_guard lock(gArchiveMutex);
+		const auto db = EnsureDatabaseLocked(false);
+		if (!db) {
+			return {};
+		}
+		Statement stmt(
+			db,
+			"SELECT media_path, thumb_path FROM archived_messages "
+			"WHERE id = ?1 LIMIT 1;");
+		if (!stmt.valid()) {
+			return {};
+		}
+		sqlite3_bind_int64(stmt.get(), 1, fakeId);
+		if (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+			mediaRel = ReadQString(stmt.get(), 0);
+			thumbRel = ReadQString(stmt.get(), 1);
+		}
+	}
+	const auto mediaAbs = absolutePath(mediaRel);
+	if (!mediaAbs.isEmpty() && QFileInfo::exists(mediaAbs)) {
+		return mediaAbs;
+	}
+	const auto thumbAbs = absolutePath(thumbRel);
+	if (!thumbAbs.isEmpty() && QFileInfo::exists(thumbAbs)) {
+		return thumbAbs;
+	}
+	return {};
+}
+
 std::vector<AyuMessageBase> getEditedMessages(
 		ID userId,
 		ID dialogId,
@@ -1227,7 +1394,7 @@ ArchiveStats getStats(std::optional<ID> userId) {
 		const auto db = EnsureDatabaseLocked(false);
 		if (!db) {
 			if (!userId.has_value()) {
-				stats.totalBytes = DirectorySizeBytes(rootPath());
+				stats.totalBytes = ArchiveStorageBytes();
 			}
 			return stats;
 		}
@@ -1254,7 +1421,7 @@ ArchiveStats getStats(std::optional<ID> userId) {
 		stats.totalBytes = DirectorySizeBytes(
 			rootPath() + u"/media/"_q + QString::number(*userId));
 	} else {
-		stats.totalBytes = DirectorySizeBytes(rootPath());
+		stats.totalBytes = ArchiveStorageBytes();
 	}
 	return stats;
 }
@@ -1424,9 +1591,20 @@ void clearAll() {
 	{
 		std::lock_guard lock(gArchiveMutex);
 		CloseLocked(false);
+		for (const auto &suffix : { u""_q, u"-wal"_q, u"-shm"_q }) {
+			const auto path = DatabaseFilePath() + suffix;
+			if (QFile::exists(path)) {
+				QFile::remove(path);
+			}
+		}
+		const auto mediaDir = rootPath() + u"/media"_q;
+		if (QDir(mediaDir).exists()) {
+			QDir(mediaDir).removeRecursively();
+		}
+		// Remove the root folder only when empty so local_extras.db survives.
 		const auto dir = rootPath();
-		if (QDir(dir).exists()) {
-			QDir(dir).removeRecursively();
+		if (QDir(dir).isEmpty()) {
+			QDir().rmdir(dir);
 		}
 	}
 	NotifyChanges();

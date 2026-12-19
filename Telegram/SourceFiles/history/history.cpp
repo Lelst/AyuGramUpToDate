@@ -826,7 +826,7 @@ void History::destroyMessagesBySublist(not_null<PeerData*> sublistPeer) {
 void History::destroyDeletedMessages(MsgId topicRootId) {
 	auto toDestroy = std::vector<not_null<HistoryItem*>>();
 	for (const auto &message : _items) {
-		if (message->isDeleted()
+		if ((message->isDeleted() || message->isRestoredFromArchive())
 			&& (!topicRootId || message->topicRootId() == topicRootId)) {
 			toDestroy.push_back(message.get());
 		}

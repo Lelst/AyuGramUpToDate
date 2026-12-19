@@ -16,6 +16,7 @@
 #include <vector>
 
 class HistoryItem;
+class PeerData;
 struct HistoryMessageEdition;
 
 namespace AyuArchive {
@@ -98,6 +99,8 @@ void shutdown();
 	not_null<HistoryItem*> existing,
 	const HistoryMessageEdition &edit);
 
+[[nodiscard]] bool isPeerArchiveAllowed(not_null<PeerData*> peer);
+
 void archiveDeletedMessage(not_null<HistoryItem*> item);
 void archiveTtlMedia(not_null<HistoryItem*> item);
 void archiveEditedMessage(not_null<HistoryItem*> item);
@@ -117,6 +120,20 @@ void updateMediaPaths(
 	ID maxId,
 	int totalLimit,
 	const std::string &searchQuery = std::string());
+[[nodiscard]] std::vector<AyuMessageBase> getDeletedMessagesInRange(
+	ID userId,
+	ID dialogId,
+	ID minMsgId,
+	ID maxMsgId);
+[[nodiscard]] std::optional<AyuMessageBase> getArchivedMessage(
+	ID userId,
+	ID dialogId,
+	ID messageId);
+[[nodiscard]] QString getArchivedMediaAbsolutePath(
+	ID userId,
+	ID dialogId,
+	ID messageId);
+[[nodiscard]] QString getArchivedMediaAbsolutePathByFakeId(ID fakeId);
 [[nodiscard]] std::vector<AyuMessageBase> getEditedMessages(
 	ID userId,
 	ID dialogId,

@@ -850,6 +850,7 @@ bool SaveDeletedMessage(not_null<HistoryItem*> item) {
 		item->applyTTL(0);
 	}
 	item->setDeleted();
+	item->setDeletedAt(base::unixtime::now());
 	AyuMessages::addDeletedMessage(item);
 	return true;
 }

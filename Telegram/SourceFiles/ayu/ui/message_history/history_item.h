@@ -23,7 +23,8 @@ void GenerateItems(
 	not_null<HistoryView::ElementDelegate*> delegate,
 	not_null<History*> history,
 	const AyuMessageBase &message,
-	Fn<void(OwnedItem item, TimeId sentDate, MsgId)> callback);
+	Fn<void(OwnedItem item, TimeId sentDate, MsgId)> callback,
+	const QString &compareNewerText = QString());
 
 // Smart pointer wrapper for HistoryItem* that destroys the owned item.
 class OwnedItem {

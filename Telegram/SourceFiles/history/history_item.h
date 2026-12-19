@@ -477,6 +477,13 @@ public:
 	void setPostAuthor(const QString &author);
 	void setDeleted();
 	[[nodiscard]] bool isDeleted() const;
+	void setDeletedAt(TimeId date);
+	[[nodiscard]] TimeId deletedAt() const;
+	[[nodiscard]] bool isRestoredFromArchive() const;
+	void applyArchivedMedia(
+		std::unique_ptr<Data::Media> media,
+		const TextWithEntities &caption,
+		const QString &hint);
 	[[nodiscard]] bool isBurnt() const;
 	[[nodiscard]] bool wasDeletedAnimated() const;
 	void markDeletedAnimated();
@@ -840,6 +847,7 @@ private:
 
 	TimeId _date = 0;
 	TimeId _ttlDestroyAt = 0;
+	TimeId _deletedAt = 0;
 	int _boostsApplied = 0;
 	int _starsPaid = 0;
 	BusinessShortcutId _shortcutId = 0;
@@ -847,6 +855,7 @@ private:
 	bool _isServiceMessage = false;
 	bool _deleted = false;
 	bool _deletedAnimated = false;
+	bool _restoredFromArchive = false;
 
 	MessageGroupId _groupId = MessageGroupId();
 	EffectId _effectId = 0;

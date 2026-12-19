@@ -77,7 +77,8 @@ void GenerateItems(
 	not_null<HistoryView::ElementDelegate*> delegate,
 	not_null<History*> history,
 	const AyuMessageBase &message,
-	Fn<void(OwnedItem item, TimeId sentDate, MsgId)> callback) {
+	Fn<void(OwnedItem item, TimeId sentDate, MsgId)> callback,
+	const QString &compareNewerText) {
 	const auto owner = &history->owner();
 	const auto from = [&]() -> PeerData* {
 		if (const auto user = owner->userLoaded(message.fromId)) {
@@ -130,6 +131,11 @@ void GenerateItems(
 	textAndEntities.entities = Api::EntitiesFromMTP(
 		&history->session(),
 		entities.v);
+	if (!compareNewerText.isEmpty()) {
+		textAndEntities = AyuArchiveMedia::buildEditDiffText(
+			textAndEntities,
+			compareNewerText);
+	}
 	if (const auto mediaItem = AyuArchiveMedia::buildArchivedHistoryItem(
 			history,
 			message,

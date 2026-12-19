@@ -7,6 +7,10 @@
 #pragma once
 
 #include "ayu/data/entities.h"
+#include "data/data_msg_id.h"
+
+#include <optional>
+#include <vector>
 
 class History;
 class HistoryItem;
@@ -30,5 +34,20 @@ void cancelAll();
 	PeerData *from,
 	TimeId date,
 	TextWithEntities &textAndEntities);
+
+void injectArchivedMessagesIntoSlice(
+	not_null<History*> history,
+	std::vector<MsgId> &messageIds,
+	MsgRange noSkipRange,
+	std::optional<int> &fullCount);
+
+[[nodiscard]] bool hasRestorableExpiredMedia(not_null<HistoryItem*> item);
+void restoreExpiredMedia(
+	not_null<HistoryItem*> item,
+	const MTPDmessage &data);
+
+[[nodiscard]] TextWithEntities buildEditDiffText(
+	const TextWithEntities &oldText,
+	const QString &newerText);
 
 } // namespace AyuArchiveMedia
