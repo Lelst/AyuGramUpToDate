@@ -25,7 +25,7 @@
 #include "history/history_item.h"
 #include "history/history_item_components.h"
 #include "history/history_item_edition.h"
-#include "iv/iv_data.h"
+#include "iv/iv_rich_page.h"
 #include "main/main_session.h"
 
 #include <crl/crl_on_main.h>
@@ -43,8 +43,6 @@ namespace AyuArchive {
 namespace {
 
 constexpr auto kSchemaVersion = 1;
-constexpr auto kArchiveFolderName = u"AyuGram Archive"_q;
-constexpr auto kDatabaseFileName = u"archive.db"_q;
 
 std::mutex gArchiveMutex;
 sqlite3 *gDb = nullptr;
@@ -149,7 +147,7 @@ void BindBlob(sqlite3_stmt *stmt, int index, const std::vector<char> &value) {
 }
 
 [[nodiscard]] QString DatabaseFilePath() {
-	return rootPath() + u'/' + kDatabaseFileName;
+	return rootPath() + u"/archive.db"_q;
 }
 
 [[nodiscard]] bool ExecSql(sqlite3 *db, const char *sql) {
@@ -276,9 +274,9 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 		return nullptr;
 	}
 	gOpenedDbPath = dbPath;
-	ExecSql(gDb, "PRAGMA busy_timeout=5000;");
-	ExecSql(gDb, "PRAGMA journal_mode=WAL;");
-	ExecSql(gDb, "PRAGMA synchronous=NORMAL;");
+	(void)ExecSql(gDb, "PRAGMA busy_timeout=5000;");
+	(void)ExecSql(gDb, "PRAGMA journal_mode=WAL;");
+	(void)ExecSql(gDb, "PRAGMA synchronous=NORMAL;");
 	if (!CreateSchema(gDb)) {
 		CloseLocked(false);
 		return nullptr;
@@ -654,7 +652,7 @@ void shutdown() {
 }
 
 QString rootPath() {
-	return cWorkingDir() + kArchiveFolderName;
+	return cWorkingDir() + u"AyuGram Archive"_q;
 }
 
 QString absolutePath(const QString &relativePath) {

@@ -50,14 +50,14 @@ namespace {
 [[nodiscard]] PeerData *ResolvePeerForDialog(
 		not_null<Main::Session*> session,
 		ID dialogId) {
-	const auto bare = PeerIdHelper(std::abs(dialogId));
+	const auto bare = uint64(std::abs(dialogId));
 	if (dialogId >= 0) {
-		return session->data().userLoaded(bare);
+		return session->data().userLoaded(UserId(bare));
 	}
-	if (const auto channel = session->data().channelLoaded(bare)) {
+	if (const auto channel = session->data().channelLoaded(ChannelId(bare))) {
 		return channel;
 	}
-	return session->data().chatLoaded(bare);
+	return session->data().chatLoaded(ChatId(bare));
 }
 
 [[nodiscard]] QString FallbackTitle(const PeerSummary &summary) {
