@@ -20,6 +20,7 @@
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
 #include "data/data_media_types.h"
+#include "data/data_messages.h"
 #include "data/data_peer.h"
 #include "data/data_photo.h"
 #include "data/data_photo_media.h"
@@ -1384,22 +1385,28 @@ HistoryItem *buildArchivedHistoryItem(
 		from = history->session().user();
 		flags |= MessageFlag::HasFromId;
 	}
-	if (record.replyMessageId > 0) {
+	if (record.replyMessageId > 0 || record.topicId > 0) {
 		flags |= MessageFlag::HasReplyInfo;
 	}
 	if (!postAuthor.isEmpty()) {
 		flags |= MessageFlag::HasPostAuthor;
 	}
 
+	auto replyTo = FullReplyTo();
+	if (record.replyMessageId > 0) {
+		replyTo.messageId = FullMsgId(
+			history->peer->id,
+			MsgId(record.replyMessageId));
+	}
+	if (record.topicId > 0) {
+		replyTo.topicRootId = MsgId(record.topicId);
+	}
+
 	auto fields = HistoryItemCommonFields{
 		.id = MsgId(record.messageId),
 		.flags = flags,
 		.from = from ? from->id : PeerId(),
-		.replyTo = (record.replyMessageId > 0)
-			? FullReplyTo{ .messageId = FullMsgId(
-				history->peer->id,
-				MsgId(record.replyMessageId)) }
-			: FullReplyTo(),
+		.replyTo = replyTo,
 		.date = msgDate,
 		.postAuthor = postAuthor,
 		.groupedId = uint64(record.groupedId),
@@ -1493,21 +1500,42 @@ HistoryItem *buildArchivedHistoryItem(
 		MTP_messageMediaEmpty());
 }
 
-void injectArchivedMessagesIntoSlice(
+[[nodiscard]] HistoryItem *EnsureRestoredDeletedItem(
+		not_null<History*> history,
+		const AyuMessageBase &record) {
+	const auto msgId = MsgId(record.messageId);
+	auto item = history->owner().message(history->peer->id, msgId);
+	if (!item) {
+		item = BuildInlineDeletedItem(history, record);
+	}
+	if (!item) {
+		return nullptr;
+	}
+	if (!item->isDeleted()) {
+		item->setDeleted();
+		item->markDeletedAnimated();
+	}
+	if (record.entityCreateDate > 0) {
+		item->setDeletedAt(TimeId(record.entityCreateDate));
+	}
+	return item;
+}
+
+void injectArchivedMessagesIntoInitialSlice(
 		not_null<History*> history,
 		std::vector<MsgId> &messageIds,
-		MsgRange noSkipRange,
-		int &fullCount) {
-	if (!AyuSettings::getInstance().saveDeletedMessages()) {
+		MsgRange range) {
+	if (!AyuSettings::getInstance().saveDeletedMessages()
+		|| range.from > range.till) {
 		return;
 	}
 	const auto userId = ID(
 		history->session().userId().bare & PeerId::kChatTypeMask);
 	const auto dialogId = getDialogIdFromPeer(history->peer);
-	const auto minId = ID(std::max<int64>(1, int64(noSkipRange.from.bare)));
-	const auto maxId = (noSkipRange.till == ServerMaxMsgId)
+	const auto minId = ID(std::max<int64>(1, int64(range.from.bare)));
+	const auto maxId = (range.till == ServerMaxMsgId)
 		? ID(0)
-		: ID(noSkipRange.till.bare);
+		: ID(range.till.bare);
 	const auto archived = AyuArchive::getDeletedMessagesInRange(
 		userId,
 		dialogId,
@@ -1523,23 +1551,12 @@ void injectArchivedMessagesIntoSlice(
 		const auto msgId = MsgId(record.messageId);
 		if (!IsServerMsgId(msgId)
 			|| existing.contains(msgId)
-			|| msgId < noSkipRange.from
-			|| msgId > noSkipRange.till) {
+			|| msgId < range.from
+			|| msgId > range.till) {
 			continue;
 		}
-		auto item = history->owner().message(history->peer->id, msgId);
-		if (!item) {
-			item = BuildInlineDeletedItem(history, record);
-		}
-		if (!item) {
+		if (!EnsureRestoredDeletedItem(history, record)) {
 			continue;
-		}
-		if (!item->isDeleted()) {
-			item->setDeleted();
-			item->markDeletedAnimated();
-		}
-		if (record.entityCreateDate > 0) {
-			item->setDeletedAt(TimeId(record.entityCreateDate));
 		}
 		messageIds.push_back(msgId);
 		existing.emplace(msgId);
@@ -1547,10 +1564,187 @@ void injectArchivedMessagesIntoSlice(
 	}
 	if (injected > 0) {
 		ranges::sort(messageIds);
-		fullCount = int(std::min<int64>(
-			int64(fullCount) + injected,
-			std::numeric_limits<int>::max()));
 	}
+}
+
+void injectArchivedMessagesIntoSlice(
+		not_null<History*> history,
+		const MTPmessages_Messages &result,
+		MsgId messageId,
+		Data::LoadDirection direction,
+		std::vector<MsgId> &messageIds,
+		MsgRange &noSkipRange,
+		int &fullCount) {
+	if (!AyuSettings::getInstance().saveDeletedMessages()
+		|| result.type() == mtpc_messages_messagesNotModified) {
+		return;
+	}
+
+	const auto allReturned = (result.type() == mtpc_messages_messages);
+	const auto inexact = [&] {
+		if (result.type() == mtpc_messages_messagesSlice) {
+			return result.c_messages_messagesSlice().is_inexact();
+		} else if (result.type() == mtpc_messages_channelMessages) {
+			return result.c_messages_channelMessages().is_inexact();
+		}
+		return false;
+	}();
+
+	auto effectiveRange = noSkipRange;
+	if (allReturned) {
+		effectiveRange = MsgRange{ MsgId(0), ServerMaxMsgId };
+	} else if (!inexact) {
+		constexpr auto kHistoryLimit = 50;
+		const auto liveCount = int(messageIds.size());
+		if (direction == Data::LoadDirection::Before) {
+			if (liveCount < kHistoryLimit) {
+				effectiveRange.from = MsgId(0);
+			}
+		} else if (direction == Data::LoadDirection::After) {
+			if (liveCount < kHistoryLimit) {
+				effectiveRange.till = ServerMaxMsgId;
+			}
+		} else {
+			const auto pivot = MsgId(std::clamp(
+				messageId.bare,
+				int64(0),
+				int64(0x3FFFFFFF)));
+			const auto newerHalf = kHistoryLimit / 2;
+			const auto olderHalf = kHistoryLimit - newerHalf;
+			auto newerCount = 0;
+			auto olderCount = 0;
+			for (const auto id : messageIds) {
+				if (id >= pivot) {
+					++newerCount;
+				} else {
+					++olderCount;
+				}
+			}
+			if (olderCount < olderHalf) {
+				effectiveRange.from = MsgId(0);
+			}
+			if (newerCount < newerHalf) {
+				effectiveRange.till = ServerMaxMsgId;
+			}
+		}
+	}
+
+	const auto userId = ID(
+		history->session().userId().bare & PeerId::kChatTypeMask);
+	const auto dialogId = getDialogIdFromPeer(history->peer);
+	const auto minId = ID(std::max<int64>(1, int64(effectiveRange.from.bare)));
+	const auto maxId = (effectiveRange.till == ServerMaxMsgId)
+		? ID(0)
+		: ID(effectiveRange.till.bare);
+	const auto archived = AyuArchive::getDeletedMessagesInRange(
+		userId,
+		dialogId,
+		minId,
+		maxId);
+
+	auto injected = 0;
+	if (!archived.empty()) {
+		auto existing = base::flat_set<MsgId>(
+			messageIds.begin(),
+			messageIds.end());
+		auto minInjected = MsgId(0);
+		auto maxInjected = MsgId(0);
+		for (const auto &record : archived) {
+			const auto msgId = MsgId(record.messageId);
+			if (!IsServerMsgId(msgId)
+				|| existing.contains(msgId)
+				|| msgId < effectiveRange.from
+				|| msgId > effectiveRange.till) {
+				continue;
+			}
+			if (!EnsureRestoredDeletedItem(history, record)) {
+				continue;
+			}
+			messageIds.push_back(msgId);
+			existing.emplace(msgId);
+			if (!minInjected || msgId < minInjected) {
+				minInjected = msgId;
+			}
+			if (!maxInjected || msgId > maxInjected) {
+				maxInjected = msgId;
+			}
+			++injected;
+		}
+		if (injected > 0) {
+			ranges::sort(messageIds);
+			if (effectiveRange.from == MsgId(0)) {
+				noSkipRange.from = MsgId(0);
+			} else if (minInjected) {
+				accumulate_min(noSkipRange.from, minInjected);
+			}
+			if (effectiveRange.till == ServerMaxMsgId) {
+				noSkipRange.till = ServerMaxMsgId;
+			} else if (maxInjected) {
+				accumulate_max(noSkipRange.till, maxInjected);
+			}
+		}
+	}
+
+	if (allReturned) {
+		if (injected > 0) {
+			fullCount = std::max(fullCount, int(messageIds.size()));
+		}
+	} else {
+		const auto totalArchived = AyuArchive::countDeletedMessages(
+			userId,
+			dialogId);
+		if (totalArchived > 0) {
+			fullCount = int(std::min<int64>(
+				int64(fullCount) + totalArchived,
+				std::numeric_limits<int>::max()));
+		}
+	}
+}
+
+int injectArchivedMessagesIntoDescendingList(
+		not_null<History*> history,
+		std::vector<MsgId> &list,
+		ID minMsgId,
+		ID maxMsgId,
+		ID topicId) {
+	if (!AyuSettings::getInstance().saveDeletedMessages()) {
+		return 0;
+	}
+	const auto userId = ID(
+		history->session().userId().bare & PeerId::kChatTypeMask);
+	const auto dialogId = getDialogIdFromPeer(history->peer);
+	const auto minId = std::max<ID>(1, minMsgId);
+	const auto archived = AyuArchive::getDeletedMessagesInRange(
+		userId,
+		dialogId,
+		minId,
+		maxMsgId,
+		topicId);
+	if (archived.empty()) {
+		return 0;
+	}
+
+	auto existing = base::flat_set<MsgId>(list.begin(), list.end());
+	auto injected = 0;
+	for (const auto &record : archived) {
+		const auto msgId = MsgId(record.messageId);
+		if (!IsServerMsgId(msgId)
+			|| existing.contains(msgId)
+			|| msgId.bare < minId
+			|| (maxMsgId > 0 && msgId.bare > maxMsgId)) {
+			continue;
+		}
+		if (!EnsureRestoredDeletedItem(history, record)) {
+			continue;
+		}
+		list.push_back(msgId);
+		existing.emplace(msgId);
+		++injected;
+	}
+	if (injected > 0) {
+		ranges::sort(list, std::greater<>());
+	}
+	return injected;
 }
 
 bool hasRestorableExpiredMedia(not_null<HistoryItem*> item) {

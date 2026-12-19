@@ -86,6 +86,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QPainter>
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive_media.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_state.h"
 
@@ -1141,6 +1142,19 @@ not_null<HistoryItem*> History::addNewToBack(
 		const auto till = loadedAtBottom() ? ServerMaxMsgId : maxMsgId();
 		if (_messages) {
 			_messages->addExisting(item->id, { from, till });
+			if (till == ServerMaxMsgId) {
+				auto archived = std::vector<MsgId>{ item->id };
+				AyuArchiveMedia::injectArchivedMessagesIntoInitialSlice(
+					this,
+					archived,
+					{ item->id, ServerMaxMsgId });
+				if (archived.size() > 1) {
+					_messages->addSlice(
+						std::move(archived),
+						{ item->id, ServerMaxMsgId },
+						{});
+				}
+			}
 		}
 		if (const auto types = item->sharedMediaTypes()) {
 			auto &storage = session().storage();
@@ -4162,6 +4176,10 @@ Data::HistoryMessages &History::messages() {
 			ranges::sort(list);
 		}
 		if (max || (loadedAtTop() && loadedAtBottom())) {
+			AyuArchiveMedia::injectArchivedMessagesIntoInitialSlice(
+				this,
+				list,
+				{ from, till });
 			_messages->addSlice(std::move(list), { from, till }, {});
 		}
 	}

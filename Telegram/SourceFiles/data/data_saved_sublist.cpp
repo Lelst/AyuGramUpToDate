@@ -29,6 +29,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtGui/QPainter>
 
+// AyuGram includes
+#include "ayu/archive/ayu_archive_media.h"
+
+
 namespace Data {
 namespace {
 
@@ -431,7 +435,38 @@ bool SavedSublist::processMessagesIsEmpty(
 		return data.vcount().v;
 	});
 
+	const auto injectSelfNotes = !_parent->parentChat()
+		&& sublistPeer()->isSelf();
 	if (list.isEmpty()) {
+		if (injectSelfNotes) {
+			if (_list.empty()) {
+				AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+					owningHistory(),
+					_list,
+					1,
+					0);
+				if (!_list.empty()) {
+					_skippedBefore = 0;
+					_skippedAfter = 0;
+					_fullCount = int(_list.size());
+					return false;
+				}
+			} else if (_skippedBefore != 0 && _beforeId == 0) {
+				if (_list.back().bare > 1) {
+					AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+						owningHistory(),
+						_list,
+						1,
+						ID(_list.back().bare - 1));
+				}
+			} else if (_skippedAfter != 0 && _afterId == 0) {
+				AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+					owningHistory(),
+					_list,
+					ID(_list.front().bare + 1),
+					0);
+			}
+		}
 		return true;
 	}
 
@@ -466,13 +501,34 @@ bool SavedSublist::processMessagesIsEmpty(
 		_list = std::move(refreshed);
 	}
 
+	auto injected = 0;
+	if (injectSelfNotes) {
+		const auto allReturned = (result.type() == mtpc_messages_messages);
+		const auto minLive = IdFromMessage(list.back()).bare;
+		const auto maxLive = IdFromMessage(list.front()).bare;
+		const auto minId = (allReturned
+			|| (!toFront && list.size() < kMessagesPerPage))
+			? ID(1)
+			: ID(minLive);
+		const auto maxId = (allReturned
+			|| _skippedAfter == 0
+			|| (toFront && list.size() < kMessagesPerPage))
+			? ID(0)
+			: ID(maxLive);
+		injected = AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+			owningHistory(),
+			_list,
+			minId,
+			maxId);
+	}
+
 	_fullCount = ReconcileSkippedCounts(
 		_skippedBefore,
 		_skippedAfter,
 		toFront,
 		wasSize,
 		int(_list.size()),
-		fullCount - skipped);
+		fullCount - skipped + injected);
 
 	checkReadTillEnd();
 

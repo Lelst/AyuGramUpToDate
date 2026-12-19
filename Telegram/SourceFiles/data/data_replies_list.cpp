@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/notifications_manager.h"
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive_media.h"
 #include "ayu/ayu_settings.h"
 
 
@@ -739,7 +740,40 @@ bool RepliesList::processMessagesIsEmpty(const MTPmessages_Messages &result) {
 		return data.vcount().v;
 	});
 
+	const auto injectTopic = (_rootId != 0);
 	if (list.isEmpty()) {
+		if (injectTopic) {
+			if (_list.empty()) {
+				AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+					_history,
+					_list,
+					1,
+					0,
+					_rootId.bare);
+				if (!_list.empty()) {
+					_skippedBefore = 0;
+					_skippedAfter = 0;
+					_fullCount = int(_list.size());
+					return false;
+				}
+			} else if (_skippedBefore != 0 && _beforeId == 0) {
+				if (_list.back().bare > 1) {
+					AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+						_history,
+						_list,
+						1,
+						ID(_list.back().bare - 1),
+						_rootId.bare);
+				}
+			} else if (_skippedAfter != 0 && _afterId == 0) {
+				AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+					_history,
+					_list,
+					ID(_list.front().bare + 1),
+					0,
+					_rootId.bare);
+			}
+		}
 		return true;
 	}
 
@@ -773,13 +807,35 @@ bool RepliesList::processMessagesIsEmpty(const MTPmessages_Messages &result) {
 		_list = std::move(refreshed);
 	}
 
+	auto injected = 0;
+	if (injectTopic) {
+		const auto allReturned = (result.type() == mtpc_messages_messages);
+		const auto minLive = IdFromMessage(list.back()).bare;
+		const auto maxLive = IdFromMessage(list.front()).bare;
+		const auto minId = (allReturned
+			|| (!toFront && list.size() < kMessagesPerPage))
+			? ID(1)
+			: ID(minLive);
+		const auto maxId = (allReturned
+			|| _skippedAfter == 0
+			|| (toFront && list.size() < kMessagesPerPage))
+			? ID(0)
+			: ID(maxLive);
+		injected = AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+			_history,
+			_list,
+			minId,
+			maxId,
+			_rootId.bare);
+	}
+
 	_fullCount = ReconcileSkippedCounts(
 		_skippedBefore,
 		_skippedAfter,
 		toFront,
 		wasSize,
 		int(_list.size()),
-		fullCount - skipped);
+		fullCount - skipped + injected);
 
 	checkReadTillEnd();
 

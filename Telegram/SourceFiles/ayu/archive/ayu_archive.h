@@ -124,7 +124,12 @@ void updateMediaPaths(
 	ID userId,
 	ID dialogId,
 	ID minMsgId,
-	ID maxMsgId);
+	ID maxMsgId,
+	ID topicId = 0);
+[[nodiscard]] int countDeletedMessages(
+	ID userId,
+	ID dialogId,
+	ID topicId = 0);
 [[nodiscard]] std::optional<AyuMessageBase> getArchivedMessage(
 	ID userId,
 	ID dialogId,

@@ -3912,16 +3912,19 @@ void ApiWrap::requestHistory(
 				messageId,
 				slice,
 				result);
-			AyuArchiveMedia::injectArchivedMessagesIntoSlice(
-				history,
-				parsed.messageIds,
-				parsed.noSkipRange,
-				parsed.fullCount);
 			const auto searchedRange = HistorySearchedRange(
 				result,
 				parsed.noSkipRange,
 				messageId,
 				slice);
+			AyuArchiveMedia::injectArchivedMessagesIntoSlice(
+				history,
+				result,
+				messageId,
+				slice,
+				parsed.messageIds,
+				parsed.noSkipRange,
+				parsed.fullCount);
 			if (callbacks) {
 				for (const auto &callback : *callbacks) {
 					callback(result);

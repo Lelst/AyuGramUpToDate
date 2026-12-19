@@ -17,6 +17,10 @@ class MTPDmessage;
 class PeerData;
 struct TextWithEntities;
 
+namespace Data {
+enum class LoadDirection : char;
+} // namespace Data
+
 namespace AyuArchiveMedia {
 
 void captureItemMedia(
@@ -35,11 +39,26 @@ void cancelAll();
 	TimeId date,
 	TextWithEntities &textAndEntities);
 
-void injectArchivedMessagesIntoSlice(
+void injectArchivedMessagesIntoInitialSlice(
 	not_null<History*> history,
 	std::vector<MsgId> &messageIds,
-	MsgRange noSkipRange,
+	MsgRange range);
+
+void injectArchivedMessagesIntoSlice(
+	not_null<History*> history,
+	const MTPmessages_Messages &result,
+	MsgId messageId,
+	Data::LoadDirection direction,
+	std::vector<MsgId> &messageIds,
+	MsgRange &noSkipRange,
 	int &fullCount);
+
+int injectArchivedMessagesIntoDescendingList(
+	not_null<History*> history,
+	std::vector<MsgId> &list,
+	ID minMsgId,
+	ID maxMsgId,
+	ID topicId = 0);
 
 [[nodiscard]] bool hasRestorableExpiredMedia(not_null<HistoryItem*> item);
 void restoreExpiredMedia(

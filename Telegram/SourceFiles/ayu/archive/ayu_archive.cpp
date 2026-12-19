@@ -1125,7 +1125,8 @@ std::vector<AyuMessageBase> getDeletedMessagesInRange(
 		ID userId,
 		ID dialogId,
 		ID minMsgId,
-		ID maxMsgId) {
+		ID maxMsgId,
+		ID topicId) {
 	std::lock_guard lock(gArchiveMutex);
 	const auto db = EnsureDatabaseLocked(false);
 	if (!db) {
@@ -1138,6 +1139,7 @@ std::vector<AyuMessageBase> getDeletedMessagesInRange(
 		"entity_create_date, text, text_entities, media_kind, media_path, "
 		"thumb_path, mime_type, media_meta FROM archived_messages "
 		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
+		"AND (topic_id = ?5 OR ?5 = 0) "
 		"AND message_id >= ?3 AND (message_id <= ?4 OR ?4 = 0) "
 		"ORDER BY message_id ASC, (media_path != '') DESC, (thumb_path != '') DESC, kind DESC;");
 	if (!stmt.valid()) {
@@ -1147,12 +1149,38 @@ std::vector<AyuMessageBase> getDeletedMessagesInRange(
 	sqlite3_bind_int64(stmt.get(), 2, dialogId);
 	sqlite3_bind_int64(stmt.get(), 3, minMsgId);
 	sqlite3_bind_int64(stmt.get(), 4, maxMsgId);
+	sqlite3_bind_int64(stmt.get(), 5, topicId);
 
 	auto result = std::vector<AyuMessageBase>();
 	while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
 		result.push_back(ReadMessageRow(stmt.get()));
 	}
 	return result;
+}
+
+int countDeletedMessages(
+		ID userId,
+		ID dialogId,
+		ID topicId) {
+	std::lock_guard lock(gArchiveMutex);
+	const auto db = EnsureDatabaseLocked(false);
+	if (!db) {
+		return 0;
+	}
+	Statement stmt(
+		db,
+		"SELECT COUNT(DISTINCT message_id) FROM archived_messages "
+		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
+		"AND (topic_id = ?3 OR ?3 = 0);");
+	if (!stmt.valid()) {
+		return 0;
+	}
+	sqlite3_bind_int64(stmt.get(), 1, userId);
+	sqlite3_bind_int64(stmt.get(), 2, dialogId);
+	sqlite3_bind_int64(stmt.get(), 3, topicId);
+	return (sqlite3_step(stmt.get()) == SQLITE_ROW)
+		? sqlite3_column_int(stmt.get(), 0)
+		: 0;
 }
 
 std::optional<AyuMessageBase> getArchivedMessage(
