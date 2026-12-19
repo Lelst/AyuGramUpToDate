@@ -13,6 +13,7 @@
 #include "base/unixtime.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
+#include "data/data_document.h"
 #include "data/data_forum_topic.h"
 #include "data/data_media_types.h"
 #include "data/data_peer.h"
