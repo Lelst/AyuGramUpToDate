@@ -347,6 +347,7 @@ private:
 	StickersSetsOrder _archivedSetsOrder;
 	StickersSetsOrder _archivedMaskSetsOrder;
 	base::flat_map<StickersType, int> _archivedCounts;
+	base::flat_set<DocumentId> _serverFavedIds;
 	SavedGifs _savedGifs;
 
 };

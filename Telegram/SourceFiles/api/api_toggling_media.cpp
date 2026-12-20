@@ -23,7 +23,8 @@ void ToggleExistingMedia(
 		not_null<DocumentData*> document,
 		Data::FileOrigin origin,
 		ToggleRequestCallback toggleRequest,
-		DoneCallback &&done) {
+		DoneCallback &&done,
+		Fn<void()> failCallback = nullptr) {
 	const auto api = &document->session().api();
 
 	auto performRequest = [=](const auto &repeatRequest) -> void {
@@ -36,9 +37,13 @@ void ToggleExistingMedia(
 				auto refreshed = [=](const Data::UpdatedFileReferences &d) {
 					if (document->fileReference() != usedFileReference) {
 						repeatRequest(repeatRequest);
+					} else if (failCallback) {
+						failCallback();
 					}
 				};
 				api->refreshFileReference(origin, std::move(refreshed));
+			} else if (failCallback) {
+				failCallback();
 			}
 		}).send();
 	};
@@ -66,19 +71,36 @@ void ToggleFavedSticker(
 	if (faved && !document->sticker()) {
 		return;
 	}
+	auto effectiveOrigin = std::move(origin);
+	if (const auto stickerSetOrigin = std::get_if<Data::FileOriginStickerSet>(
+			&effectiveOrigin.data);
+		stickerSetOrigin
+		&& stickerSetOrigin->setId == Data::Stickers::FavedSetId) {
+		if (const auto sticker = document->sticker()) {
+			if (const auto actualOrigin = sticker->setOrigin()) {
+				effectiveOrigin = actualOrigin;
+			}
+		}
+	}
 	auto done = [=] {
 		document->owner().stickers().setFaved(show, document, faved);
 		if (!faved) {
 			document->session().api().refreshFavedStickers();
 		}
 	};
+	auto failCallback = !faved
+		? Fn<void()>([=] {
+			document->owner().stickers().setFaved(show, document, false);
+		})
+		: Fn<void()>(nullptr);
 	ToggleExistingMedia(
 		document,
-		std::move(origin),
+		std::move(effectiveOrigin),
 		[=, d = document] {
 			return MTPmessages_FaveSticker(d->mtpInput(), MTP_bool(!faved));
 		},
-		std::move(done));
+		std::move(done),
+		std::move(failCallback));
 }
 
 void ToggleRecentSticker(

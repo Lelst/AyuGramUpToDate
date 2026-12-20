@@ -40,6 +40,7 @@ namespace {
 
 constexpr auto kPremiumToastDuration = 3 * crl::time(1000);
 constexpr auto kSlice = 65536;
+constexpr auto kMaxLocalFavedStickers = 50;
 
 using SetFlag = StickersSetFlag;
 
@@ -61,22 +62,6 @@ struct StickerWithDate {
 			premiumLimit,
 			lt_link,
 			tr::link(tr::lng_saved_gif_limit_link(tr::now)),
-			tr::marked));
-}
-
-[[nodiscard]] TextWithEntities FaveStickersToast(
-		const Data::PremiumLimits &limits) {
-	const auto defaultLimit = limits.stickersFavedDefault();
-	const auto premiumLimit = limits.stickersFavedPremium();
-	return tr::bold(
-		tr::lng_fave_sticker_limit_title(tr::now, lt_count, defaultLimit)
-	).append('\n').append(
-		tr::lng_fave_sticker_limit_more(
-			tr::now,
-			lt_count,
-			premiumLimit,
-			lt_link,
-			tr::link(tr::lng_fave_sticker_limit_link(tr::now)),
 			tr::marked));
 }
 
@@ -817,26 +802,24 @@ void Stickers::checkFavedLimit(
 		std::shared_ptr<ChatHelpers::Show> show) {
 	const auto session = &_owner->session();
 	const auto limits = Data::PremiumLimits(session);
-	if (set.stickers.size() <= limits.stickersFavedCurrent()) {
-		return;
-	}
-	auto removing = set.stickers.back();
-	set.stickers.pop_back();
-	for (auto i = set.emoji.begin(); i != set.emoji.end();) {
-		auto index = i->second.indexOf(removing);
-		if (index >= 0) {
-			i->second.removeAt(index);
-			if (i->second.empty()) {
-				i = set.emoji.erase(i);
-				continue;
+	const auto limit = std::max(
+		limits.stickersFavedCurrent(),
+		kMaxLocalFavedStickers);
+	while (set.stickers.size() > limit) {
+		auto removing = set.stickers.back();
+		set.stickers.pop_back();
+		for (auto i = set.emoji.begin(); i != set.emoji.end();) {
+			auto index = i->second.indexOf(removing);
+			if (index >= 0) {
+				i->second.removeAt(index);
+				if (i->second.empty()) {
+					i = set.emoji.erase(i);
+					continue;
+				}
 			}
+			++i;
 		}
-		++i;
 	}
-	MaybeShowPremiumToast(
-		std::move(show),
-		FaveStickersToast(limits),
-		LimitsPremiumRef("stickers_faved"));
 }
 
 void Stickers::pushFavedToFront(
@@ -956,6 +939,7 @@ void Stickers::removeFromRecentSet(not_null<DocumentData*> document) {
 }
 
 void Stickers::setIsNotFaved(not_null<DocumentData*> document) {
+	_serverFavedIds.remove(document->id);
 	RemoveFromSet(setsRef(), document, FavedSetId);
 	session().local().writeFavedStickers();
 	notifyUpdated(StickersType::Stickers);
@@ -1144,36 +1128,27 @@ void Stickers::specialSetReceived(
 	auto &sets = setsRef();
 	auto it = sets.find(setId);
 
-	if (items.isEmpty()) {
+	auto previousFavedStickers = StickersPack();
+	auto previousFavedEmoji = base::flat_map<EmojiPtr, StickersPack>();
+	auto previousServerFavedIds = base::flat_set<DocumentId>();
+	auto favedMergedLocalExtras = false;
+	if (setId == FavedSetId) {
 		if (it != sets.cend()) {
-			sets.erase(it);
+			previousFavedStickers = it->second->stickers;
+			previousFavedEmoji = it->second->emoji;
 		}
-	} else {
-		if (it == sets.cend()) {
-			it = sets.emplace(setId, std::make_unique<StickersSet>(
-				&owner(),
-				setId,
-				uint64(0), // accessHash
-				uint64(0), // hash
-				setTitle,
-				QString(),
-				0, // count
-				SetFlag::Special,
-				TimeId(0))).first;
-		} else {
-			it->second->title = setTitle;
-		}
-		const auto set = it->second.get();
-		set->hash = hash;
+		previousServerFavedIds = std::exchange(_serverFavedIds, {});
+	}
 
-		auto dates = std::vector<TimeId>();
+	auto pack = StickersPack();
+	auto dates = std::vector<TimeId>();
+	if (!items.isEmpty()) {
 		auto dateIndex = 0;
 		auto datesAvailable = (items.size() == usageDates.size())
 			&& ((setId == CloudRecentSetId)
 				|| (setId == CloudRecentAttachedSetId));
 
 		auto customIt = sets.find(CustomSetId);
-		auto pack = StickersPack();
 		pack.reserve(items.size());
 		for (const auto &item : items) {
 			++dateIndex;
@@ -1197,13 +1172,64 @@ void Stickers::specialSetReceived(
 		if (customIt != sets.cend()
 			&& customIt->second->stickers.isEmpty()) {
 			sets.erase(customIt);
-			customIt = sets.end();
 		}
+	}
+
+	auto favedExtras = StickersPack();
+	if (setId == FavedSetId) {
+		auto seenIds = base::flat_set<DocumentId>();
+		for (const auto document : std::as_const(pack)) {
+			_serverFavedIds.emplace(document->id);
+			seenIds.emplace(document->id);
+		}
+		const auto serverLimit = Data::PremiumLimits(
+			&session()).stickersFavedCurrent();
+		const auto localLimit = std::max(serverLimit, kMaxLocalFavedStickers);
+		for (const auto document : std::as_const(previousFavedStickers)) {
+			if (int(pack.size() + favedExtras.size()) >= localLimit) {
+				break;
+			}
+			if (seenIds.contains(document->id)) {
+				continue;
+			}
+			if (previousServerFavedIds.contains(document->id)
+				&& int(pack.size()) < serverLimit) {
+				continue;
+			}
+			seenIds.emplace(document->id);
+			favedExtras.push_back(document);
+		}
+		favedMergedLocalExtras = !favedExtras.isEmpty();
+	}
+
+	if (pack.isEmpty() && favedExtras.isEmpty()) {
+		if (it != sets.cend()) {
+			sets.erase(it);
+		}
+	} else {
+		if (it == sets.cend()) {
+			it = sets.emplace(setId, std::make_unique<StickersSet>(
+				&owner(),
+				setId,
+				uint64(0), // accessHash
+				uint64(0), // hash
+				setTitle,
+				QString(),
+				0, // count
+				SetFlag::Special,
+				TimeId(0))).first;
+		} else {
+			it->second->title = setTitle;
+		}
+		const auto set = it->second.get();
+		set->hash = hash;
 
 		auto writeRecent = false;
 		auto &recent = getRecentPack();
 		for (auto i = recent.begin(); i != recent.cend();) {
-			if (set->stickers.indexOf(i->first) >= 0 && pack.indexOf(i->first) < 0) {
+			if (set->stickers.indexOf(i->first) >= 0
+				&& pack.indexOf(i->first) < 0
+				&& favedExtras.indexOf(i->first) < 0) {
 				i = recent.erase(i);
 				writeRecent = true;
 			} else {
@@ -1211,10 +1237,20 @@ void Stickers::specialSetReceived(
 			}
 		}
 
-		if (pack.isEmpty()) {
-			sets.erase(it);
-		} else {
-			setPackAndEmoji(*set, std::move(pack), std::move(dates), packs);
+		setPackAndEmoji(*set, std::move(pack), std::move(dates), packs);
+
+		if (setId == FavedSetId && !favedExtras.isEmpty()) {
+			for (const auto document : std::as_const(favedExtras)) {
+				set->stickers.push_back(document);
+				for (const auto &[emoji, list] : previousFavedEmoji) {
+					if (list.indexOf(document) >= 0) {
+						auto &target = set->emoji[emoji];
+						if (target.indexOf(document) < 0) {
+							target.push_back(document);
+						}
+					}
+				}
+			}
 		}
 
 		if (writeRecent) {
@@ -1245,12 +1281,14 @@ void Stickers::specialSetReceived(
 		session().local().writeRecentMasks();
 	} break;
 	case FavedSetId: {
-		const auto counted = Api::CountFavedStickersHash(&session());
-		if (counted != hash) {
-			LOG(("API Error: "
-				"received faved stickers hash %1 while counted hash is %2"
-				).arg(hash
-				).arg(counted));
+		if (!favedMergedLocalExtras) {
+			const auto counted = Api::CountFavedStickersHash(&session());
+			if (counted != hash) {
+				LOG(("API Error: "
+					"received faved stickers hash %1 while counted hash is %2"
+					).arg(hash
+					).arg(counted));
+			}
 		}
 		session().local().writeFavedStickers();
 	} break;
