@@ -10222,8 +10222,5 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "ayu_LocalBookmarkAddedToast" = "Saved to Local Bookmarks.";
 "ayu_LocalBookmarkRemovedToast" = "Removed from Local Bookmarks.";
 "ayu_LocalBookmarkPeerUnavailable" = "This chat is not currently loaded.";
-"ayu_DrawerOrderButton" = "Reorder Drawer Buttons";
-"ayu_DrawerOrderTitle" = "Drawer Buttons Order";
-"ayu_DrawerOrderHint" = "Drag buttons to change their order in the sidebar.";
-"ayu_DrawerOrderEmpty" = "Enable at least two sidebar buttons to reorder them.";
-"ayu_DrawerOrderReset" = "Reset";
+"ayu_DrawerOrderHint" = "Drag items to reorder buttons in the sidebar.";
+"ayu_DrawerOrderReset" = "Reset Drawer Order";

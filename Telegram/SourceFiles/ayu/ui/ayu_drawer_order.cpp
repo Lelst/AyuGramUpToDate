@@ -8,15 +8,17 @@
 
 #include "api/api_news_feed.h"
 #include "ayu/ayu_settings.h"
+#include "ayu/ayu_ui_settings.h"
 #include "base/algorithm.h"
 #include "lang_auto.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
+#include "settings/settings_builder.h"
 #include "settings/settings_common.h"
-#include "ui/layers/generic_box.h"
 #include "ui/painter.h"
+#include "ui/ui_utility.h"
 #include "ui/widgets/buttons.h"
-#include "ui/widgets/labels.h"
+#include "ui/widgets/scroll_area.h"
 #include "ui/widgets/shadow.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
@@ -24,12 +26,12 @@
 #include "window/window_session_controller.h"
 
 #include "styles/style_ayu_icons.h"
-#include "styles/style_boxes.h"
 #include "styles/style_info.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 #include "styles/style_wallet.h"
+#include "styles/style_widgets.h"
 
 #include <QtGui/QPainter>
 
@@ -44,10 +46,15 @@ namespace {
 
 struct DrawerItemEntry {
 	const char *id = nullptr;
+	QString searchId;
 	Fn<rpl::producer<QString>()> title;
 	Fn<QString()> titleNow;
 	const style::icon *icon = nullptr;
-	Fn<bool(not_null<Window::SessionController*>, const AyuSettings&)> visible;
+	Fn<bool(not_null<Main::Session*>)> available;
+	bool hasToggle = true;
+	Fn<bool(const AyuSettings&)> getter;
+	Fn<void(AyuSettings&, bool)> setter;
+	Fn<rpl::producer<bool>(const AyuSettings&)> value;
 };
 
 class DragHandle final : public Ui::RpWidget {
@@ -71,103 +78,152 @@ protected:
 	static const auto kItems = std::vector<DrawerItemEntry>{
 		{
 			.id = "newGroup",
+			.searchId = u"ayu/showNewGroupInDrawer"_q,
 			.title = [] { return tr::lng_create_group_title(); },
 			.titleNow = [] { return tr::lng_create_group_title(tr::now); },
 			.icon = &st::menuIconGroups,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showNewGroupInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowNewGroupInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showNewGroupInDrawerValue();
 			},
 		},
 		{
 			.id = "newChannel",
+			.searchId = u"ayu/showNewChannelInDrawer"_q,
 			.title = [] { return tr::lng_create_channel_title(); },
 			.titleNow = [] { return tr::lng_create_channel_title(tr::now); },
 			.icon = &st::menuIconChannel,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showNewChannelInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowNewChannelInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showNewChannelInDrawerValue();
 			},
 		},
 		{
 			.id = "contacts",
+			.searchId = u"ayu/showContactsInDrawer"_q,
 			.title = [] { return tr::lng_menu_contacts(); },
 			.titleNow = [] { return tr::lng_menu_contacts(tr::now); },
 			.icon = &st::menuIconUserShow,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showContactsInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowContactsInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showContactsInDrawerValue();
 			},
 		},
 		{
 			.id = "calls",
+			.searchId = u"ayu/showCallsInDrawer"_q,
 			.title = [] { return tr::lng_menu_calls(); },
 			.titleNow = [] { return tr::lng_menu_calls(tr::now); },
 			.icon = &st::menuIconPhone,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showCallsInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowCallsInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showCallsInDrawerValue();
 			},
 		},
 		{
 			.id = "savedMessages",
+			.searchId = u"ayu/showSavedMessagesInDrawer"_q,
 			.title = [] { return tr::lng_saved_messages(); },
 			.titleNow = [] { return tr::lng_saved_messages(tr::now); },
 			.icon = &st::menuIconSavedMessages,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showSavedMessagesInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowSavedMessagesInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showSavedMessagesInDrawerValue();
 			},
 		},
 		{
 			.id = "lRead",
+			.searchId = u"ayu/showLReadToggleInDrawer"_q,
 			.title = [] { return tr::ayu_LReadMessages(); },
 			.titleNow = [] { return tr::ayu_LReadMessages(tr::now); },
 			.icon = &st::ayuLReadMenuIcon,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showLReadToggleInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowLReadToggleInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showLReadToggleInDrawerValue();
 			},
 		},
 		{
 			.id = "sRead",
+			.searchId = u"ayu/showSReadToggleInDrawer"_q,
 			.title = [] { return tr::ayu_SReadMessages(); },
 			.titleNow = [] { return tr::ayu_SReadMessages(tr::now); },
 			.icon = &st::ayuSReadMenuIcon,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showSReadToggleInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowSReadToggleInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showSReadToggleInDrawerValue();
 			},
 		},
 		{
 			.id = "money",
+			.searchId = u"ayu/showMoneyInDrawer"_q,
 			.title = [] { return tr::lng_wallet_menu(); },
 			.titleNow = [] { return tr::lng_wallet_menu(tr::now); },
 			.icon = &st::walletMenuIcon,
-			.visible = [](
-					not_null<Window::SessionController*> controller,
-					const AyuSettings &s) {
-				return s.showMoneyInDrawer()
-					&& controller->session().appConfig().walletAvailable();
+			.available = [](not_null<Main::Session*> session) {
+				return session->appConfig().walletAvailable();
+			},
+			.getter = [](const AyuSettings &s) {
+				return s.showMoneyInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowMoneyInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showMoneyInDrawerValue();
 			},
 		},
 		{
 			.id = "news",
+			.searchId = u"ayu/showNewsInDrawer"_q,
 			.title = [] { return tr::lng_menu_news(); },
 			.titleNow = [] { return tr::lng_menu_news(tr::now); },
 			.icon = &st::menuIconNews,
-			.visible = [](
-					not_null<Window::SessionController*> controller,
-					const AyuSettings &s) {
-				return s.showNewsInDrawer()
-					&& Api::NewsAvailable(&controller->session());
+			.available = [](not_null<Main::Session*> session) {
+				return Api::NewsAvailable(session);
+			},
+			.getter = [](const AyuSettings &s) {
+				return s.showNewsInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowNewsInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showNewsInDrawerValue();
 			},
 		},
 		{
@@ -175,68 +231,88 @@ protected:
 			.title = [] { return tr::lng_menu_settings(); },
 			.titleNow = [] { return tr::lng_menu_settings(tr::now); },
 			.icon = &st::menuIconSettings,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &) {
-				return true;
-			},
+			.hasToggle = false,
 		},
 		{
 			.id = "nightMode",
+			.searchId = u"ayu/showNightModeToggleInDrawer"_q,
 			.title = [] { return tr::lng_menu_night_mode(); },
 			.titleNow = [] { return tr::lng_menu_night_mode(tr::now); },
 			.icon = &st::menuIconNightMode,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showNightModeToggleInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowNightModeToggleInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showNightModeToggleInDrawerValue();
 			},
 		},
 		{
 			.id = "ghostMode",
+			.searchId = u"ayu/showGhostToggleInDrawer"_q,
 			.title = [] { return tr::ayu_GhostModeToggle(); },
 			.titleNow = [] { return tr::ayu_GhostModeToggle(tr::now); },
 			.icon = &st::ayuGhostIcon,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showGhostToggleInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowGhostToggleInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showGhostToggleInDrawerValue();
 			},
 		},
 #if defined Q_OS_WIN || defined Q_OS_MAC
 		{
 			.id = "streamerMode",
+			.searchId = u"ayu/showStreamerToggleInDrawer"_q,
 			.title = [] { return tr::ayu_StreamerModeToggle(); },
 			.titleNow = [] { return tr::ayu_StreamerModeToggle(tr::now); },
 			.icon = &st::ayuStreamerModeMenuIcon,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showStreamerToggleInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowStreamerToggleInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showStreamerToggleInDrawerValue();
 			},
 		},
 #endif // Q_OS_WIN || Q_OS_MAC
 		{
 			.id = "localBookmarks",
+			.searchId = u"ayu/showLocalBookmarksInDrawer"_q,
 			.title = [] { return tr::ayu_LocalBookmarksDrawer(); },
 			.titleNow = [] { return tr::ayu_LocalBookmarksDrawer(tr::now); },
 			.icon = &st::menuIconFave,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
-				return s.enableLocalBookmarks()
-					&& s.showLocalBookmarksInDrawer();
+			.getter = [](const AyuSettings &s) {
+				return s.showLocalBookmarksInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowLocalBookmarksInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showLocalBookmarksInDrawerValue();
 			},
 		},
 		{
 			.id = "clearArchive",
+			.searchId = u"ayu/showClearArchiveInDrawer"_q,
 			.title = [] { return tr::ayu_ClearArchiveDrawer(); },
 			.titleNow = [] { return tr::ayu_ClearArchiveDrawer(tr::now); },
 			.icon = &st::menuIconDelete,
-			.visible = [](
-					not_null<Window::SessionController*>,
-					const AyuSettings &s) {
+			.getter = [](const AyuSettings &s) {
 				return s.showClearArchiveInDrawer();
+			},
+			.setter = [](AyuSettings &s, bool v) {
+				s.setShowClearArchiveInDrawer(v);
+			},
+			.value = [](const AyuSettings &s) {
+				return s.showClearArchiveInDrawerValue();
 			},
 		},
 	};
@@ -289,6 +365,25 @@ protected:
 	if (const auto wrap = dynamic_cast<Ui::SlideWrap<Ui::SettingsButton>*>(
 			widget.get())) {
 		return wrap->entity();
+	}
+	return nullptr;
+}
+
+[[nodiscard]] int ComputeToggleWidth() {
+	const auto &toggle = st::settingsButton.toggle;
+	const auto diameter = AyuUiSettings::isMaterialSwitches()
+		? toggle.diameter
+		: st::defaultToggleDiameter;
+	return 2 * toggle.border + diameter + toggle.width;
+}
+
+[[nodiscard]] Ui::ScrollArea *FindEnclosingScrollArea(QWidget *widget) {
+	for (auto current = widget ? widget->parentWidget() : nullptr;
+			current != nullptr;
+			current = current->parentWidget()) {
+		if (const auto scroll = dynamic_cast<Ui::ScrollArea*>(current)) {
+			return scroll;
+		}
 	}
 	return nullptr;
 }
@@ -374,121 +469,251 @@ void Apply(not_null<Ui::VerticalLayout*> menu) {
 	}
 }
 
-void ShowDrawerOrderBox(not_null<Window::SessionController*> controller) {
-	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(tr::ayu_DrawerOrderTitle());
-
-		struct State {
-			std::vector<std::string> fullOrder;
-			std::vector<std::string> visibleIds;
-			std::vector<int> visibleSlots;
-			std::unique_ptr<Ui::VerticalLayoutReorder> reorder;
-		};
-		const auto state = box->lifetime().make_state<State>();
-		const auto &settings = AyuSettings::getInstance();
-		state->fullOrder = NormalizedOrder(settings.drawerButtonsOrder());
-
-		const auto computeVisible = [&](const std::vector<std::string> &order) {
-			state->visibleIds.clear();
-			state->visibleSlots.clear();
-			for (auto i = 0; i != int(order.size()); ++i) {
-				if (const auto item = FindItem(order[i])) {
-					if (item->visible(controller, settings)) {
-						state->visibleIds.push_back(order[i]);
-						state->visibleSlots.push_back(i);
+void BuildDraggableDrawerList(Settings::Builder::SectionBuilder &builder) {
+	builder.add([](const Settings::Builder::BuildContext &ctx) {
+		v::match(ctx, [&](const Settings::Builder::WidgetContext &wctx) {
+			const auto container = wctx.container;
+			const auto controller = wctx.controller;
+			const auto session = &controller->session();
+			const auto previewId = wctx.previewControlId();
+			if (!previewId.isEmpty()) {
+				for (const auto &item : Items()) {
+					if (!item.hasToggle || item.searchId != previewId) {
+						continue;
 					}
+					if (item.available && !item.available(session)) {
+						return;
+					}
+					const auto button = container->add(
+						Settings::CreateButtonWithIcon(
+							container,
+							item.title(),
+							st::settingsButton,
+							{ item.icon }));
+					const auto &settings = AyuSettings::getInstance();
+					button->toggleOn(item.value(settings));
+					button->toggledValue(
+					) | rpl::filter([getter = item.getter](bool enabled) {
+						return (enabled != getter(AyuSettings::getInstance()));
+					}) | rpl::on_next([setter = item.setter](bool enabled) {
+						setter(AyuSettings::getInstance(), enabled);
+					}, button->lifetime());
+					if (wctx.highlights) {
+						wctx.highlights->push_back({
+							item.searchId,
+							{ button, {} },
+						});
+					}
+					return;
 				}
+				return;
 			}
-		};
-		computeVisible(state->fullOrder);
 
-		box->addRow(
-			object_ptr<Ui::FlatLabel>(
-				box,
-				(state->visibleIds.size() >= 2)
-					? tr::ayu_DrawerOrderHint()
-					: tr::ayu_DrawerOrderEmpty(),
-				st::boxDividerLabel),
-			st::boxRowPadding);
-		box->addSkip(st::boxLittleSkip);
+			struct State {
+				std::vector<std::string> fullOrder;
+				std::vector<std::string> displayedIds;
+				std::vector<int> displayedSlots;
+				std::unique_ptr<Ui::VerticalLayoutReorder> reorder;
+				rpl::lifetime reorderLifetime;
+				bool dragging = false;
+			};
 
-		const auto list = box->addRow(
-			object_ptr<Ui::VerticalLayout>(box),
-			QMargins());
+			const auto list = container->add(
+				object_ptr<Ui::VerticalLayout>(container));
+			const auto state = list->lifetime().make_state<State>();
+			state->fullOrder = NormalizedOrder(
+				AyuSettings::getInstance().drawerButtonsOrder());
 
-		const auto rebuildList = [=] {
-			state->reorder = nullptr;
-			list->clear();
-			for (const auto &id : state->visibleIds) {
-				const auto item = FindItem(id);
-				if (!item) {
+			const auto computeDisplayed = [=](
+					const std::vector<std::string> &order) {
+				state->displayedIds.clear();
+				state->displayedSlots.clear();
+				for (auto i = 0; i != int(order.size()); ++i) {
+					const auto item = FindItem(order[i]);
+					if (!item) {
+						continue;
+					}
+					if (item->available && !item->available(session)) {
+						continue;
+					}
+					state->displayedIds.push_back(order[i]);
+					state->displayedSlots.push_back(i);
+				}
+			};
+			computeDisplayed(state->fullOrder);
+
+			const auto rebuildList = [=](
+					Settings::HighlightRegistry *highlights) {
+				state->reorderLifetime.destroy();
+				state->reorder = nullptr;
+				list->clear();
+
+				const auto &settings = AyuSettings::getInstance();
+				const auto gap = st::boxLittleSkip;
+				const auto toggleColumn = st::settingsButton.toggleSkip
+					+ ComputeToggleWidth();
+				const auto basePadding = st::settingsButton.padding;
+
+				for (const auto &id : state->displayedIds) {
+					const auto item = FindItem(id);
+					if (!item) {
+						continue;
+					}
+					auto button = Settings::CreateButtonWithIcon(
+						list,
+						item->title(),
+						st::settingsButton,
+						{ item->icon });
+					const auto raw = button.data();
+					const auto handle = Ui::CreateChild<DragHandle>(raw);
+					handle->show();
+					raw->sizeValue(
+					) | rpl::on_next([=](QSize size) {
+						const auto dynamicOffset = st::settingsButton.toggleSkip
+							+ ComputeToggleWidth()
+							+ gap;
+						handle->moveToRight(
+							dynamicOffset,
+							(size.height() - handle->height()) / 2,
+							size.width());
+					}, handle->lifetime());
+
+					if (item->hasToggle) {
+						raw->setPaddingOverride(style::margins(
+							basePadding.left(),
+							basePadding.top(),
+							handle->width() + 2 * gap,
+							basePadding.bottom()));
+						raw->toggleOn(item->value(settings), true);
+						raw->setClickedCallback([
+							state,
+							getter = item->getter,
+							setter = item->setter
+						] {
+							if (state->dragging) {
+								return;
+							}
+							auto &s = AyuSettings::getInstance();
+							setter(s, !getter(s));
+						});
+					} else {
+						raw->setCursor(style::cur_sizeall);
+						raw->setPaddingOverride(style::margins(
+							basePadding.left(),
+							basePadding.top(),
+							toggleColumn + handle->width() + 2 * gap,
+							basePadding.bottom()));
+					}
+
+					if (highlights && !item->searchId.isEmpty()) {
+						highlights->push_back({
+							item->searchId,
+							{ raw, {} },
+						});
+					}
+					list->add(std::move(button));
+				}
+
+				if (state->displayedIds.size() >= 2) {
+					Ui::PostponeCall(list, [=] {
+						state->reorderLifetime.destroy();
+						state->reorder = nullptr;
+						if (state->displayedIds.size() < 2
+							|| list->count() < 2) {
+							return;
+						}
+						if (const auto scroll = FindEnclosingScrollArea(list)) {
+							state->reorder =
+								std::make_unique<Ui::VerticalLayoutReorder>(
+									list,
+									scroll);
+						} else {
+							state->reorder =
+								std::make_unique<Ui::VerticalLayoutReorder>(
+									list);
+						}
+						state->reorder->updates(
+						) | rpl::on_next([=](
+								Ui::VerticalLayoutReorder::Single data) {
+							using ReorderState
+								= Ui::VerticalLayoutReorder::State;
+							if (data.state == ReorderState::Started) {
+								state->dragging = true;
+								return;
+							}
+							if (data.state == ReorderState::Applied) {
+								base::reorder(
+									state->displayedIds,
+									data.oldPosition,
+									data.newPosition);
+								auto merged = state->fullOrder;
+								for (auto i = 0;
+										i != int(state->displayedIds.size());
+										++i) {
+									merged[state->displayedSlots[i]]
+										= state->displayedIds[i];
+								}
+								state->fullOrder = merged;
+								if (merged == DefaultOrder()) {
+									AyuSettings::getInstance()
+										.setDrawerButtonsOrder({});
+								} else {
+									AyuSettings::getInstance()
+										.setDrawerButtonsOrder(
+											std::move(merged));
+								}
+							}
+							Ui::PostponeCall(list, [=] {
+								state->dragging = false;
+							});
+						}, state->reorderLifetime);
+						state->reorder->start();
+					});
+				}
+			};
+			rebuildList(wctx.highlights);
+
+			const auto resetWrap = container->add(
+				object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+					container,
+					object_ptr<Ui::SettingsButton>(
+						container,
+						tr::ayu_DrawerOrderReset(),
+						st::settingsButtonLightNoIcon)));
+			resetWrap->entity()->setClickedCallback([=] {
+				AyuSettings::getInstance().setDrawerButtonsOrder({});
+				state->fullOrder = DefaultOrder();
+				computeDisplayed(state->fullOrder);
+				rebuildList(nullptr);
+				list->resizeToWidth(container->width());
+			});
+			resetWrap->toggleOn(
+				AyuSettings::getInstance().drawerButtonsOrderValue(
+				) | rpl::map([](const std::vector<std::string> &order) {
+					return !order.empty();
+				}));
+			resetWrap->finishAnimating();
+		}, [&](const Settings::Builder::SearchContext &sctx) {
+			const auto &settings = AyuSettings::getInstance();
+			for (const auto &item : Items()) {
+				if (!item.hasToggle || item.searchId.isEmpty()) {
 					continue;
 				}
-				auto button = Settings::CreateButtonWithIcon(
-					list,
-					item->title(),
-					st::settingsButton,
-					{ item->icon });
-				const auto raw = button.data();
-				raw->setCursor(style::cur_sizeall);
-				const auto handle = Ui::CreateChild<DragHandle>(raw);
-				handle->show();
-				raw->sizeValue(
-				) | rpl::on_next([=](QSize size) {
-					handle->moveToRight(
-						st::settingsButton.padding.right(),
-						(size.height() - handle->height()) / 2,
-						size.width());
-				}, handle->lifetime());
-				list->add(std::move(button));
-			}
-			if (state->visibleIds.size() >= 2) {
-				state->reorder = std::make_unique<Ui::VerticalLayoutReorder>(
-					list);
-				state->reorder->updates(
-				) | rpl::on_next([=](Ui::VerticalLayoutReorder::Single data) {
-					using ReorderState = Ui::VerticalLayoutReorder::State;
-					if (data.state == ReorderState::Applied) {
-						base::reorder(
-							state->visibleIds,
-							data.oldPosition,
-							data.newPosition);
-					}
-				}, list->lifetime());
-				state->reorder->start();
-			}
-		};
-		rebuildList();
-
-		if (state->visibleIds.size() >= 2) {
-			box->addLeftButton(tr::ayu_DrawerOrderReset(), [=] {
-				state->fullOrder = DefaultOrder();
-				computeVisible(state->fullOrder);
-				rebuildList();
-				list->resizeToWidth(box->width());
-			});
-			box->addButton(tr::lng_settings_save(), [=] {
-				auto merged = state->fullOrder;
-				for (auto i = 0; i != int(state->visibleIds.size()); ++i) {
-					merged[state->visibleSlots[i]] = state->visibleIds[i];
+				if (item.available && !item.available(sctx.session)) {
+					continue;
 				}
-				if (merged == DefaultOrder()) {
-					AyuSettings::getInstance().setDrawerButtonsOrder({});
-				} else {
-					AyuSettings::getInstance().setDrawerButtonsOrder(
-						std::move(merged));
-				}
-				box->closeBox();
-			});
-			box->addButton(tr::lng_cancel(), [=] {
-				box->closeBox();
-			});
-		} else {
-			box->addButton(tr::lng_close(), [=] {
-				box->closeBox();
-			});
-		}
-	}));
+				sctx.entries->push_back({
+					.id = item.searchId,
+					.title = item.titleNow(),
+					.section = sctx.sectionId,
+					.icon = { item.icon },
+					.checkIcon = item.getter(settings)
+						? Settings::Builder::SearchEntryCheckIcon::Checked
+						: Settings::Builder::SearchEntryCheckIcon::Unchecked,
+				});
+			}
+		});
+	});
 }
 
 } // namespace AyuDrawerOrder

@@ -6,17 +6,17 @@
 // Copyright @Lelst, 2026
 #pragma once
 
+namespace Settings::Builder {
+class SectionBuilder;
+} // namespace Settings::Builder
+
 namespace Ui {
 class VerticalLayout;
 } // namespace Ui
 
-namespace Window {
-class SessionController;
-} // namespace Window
-
 namespace AyuDrawerOrder {
 
 void Apply(not_null<Ui::VerticalLayout*> menu);
-void ShowDrawerOrderBox(not_null<Window::SessionController*> controller);
+void BuildDraggableDrawerList(Settings::Builder::SectionBuilder &builder);
 
 } // namespace AyuDrawerOrder
