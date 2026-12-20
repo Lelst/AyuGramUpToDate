@@ -13,6 +13,8 @@
 #include "ui/controls/swipe_handler_data.h"
 // don't reformat includes above
 
+#include <optional>
+
 namespace Ui {
 class ScrollArea;
 class PlainShadow;
@@ -28,6 +30,11 @@ class TopBarWidget;
 } // namespace HistoryView
 
 namespace MessageHistory {
+
+enum class ChatMode {
+	Deleted,
+	Edits,
+};
 
 class FixedBar;
 class InnerWidget;
@@ -167,6 +174,22 @@ public:
 		return std::move(_searchQuery);
 	}
 
+	void setChatMode(ChatMode mode) {
+		_chatMode = mode;
+	}
+
+	ChatMode chatMode() const {
+		return _chatMode;
+	}
+
+	void setSavedDiffMode(bool enabled) {
+		_savedDiffMode = enabled;
+	}
+
+	std::optional<bool> savedDiffMode() const {
+		return _savedDiffMode;
+	}
+
 private:
 	not_null<PeerData*> _peer;
 	FullMsgId _itemId;
@@ -178,6 +201,8 @@ private:
 	bool _upLoaded = false;
 	bool _downLoaded = true;
 	QString _searchQuery;
+	ChatMode _chatMode = ChatMode::Deleted;
+	std::optional<bool> _savedDiffMode;
 
 };
 

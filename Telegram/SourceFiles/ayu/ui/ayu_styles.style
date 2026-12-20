@@ -160,3 +160,14 @@ ayuBookmarkRemoveButton: IconButton(defaultIconButton) {
 	rippleAreaSize: 40px;
 	ripple: defaultRippleAnimationBgOver;
 }
+
+ayuHistoryTopBarPill: RoundButton(defaultLightButton) {
+	textBg: lightButtonBgOver;
+	textBgOver: lightButtonBgRipple;
+	width: -20px;
+	height: 28px;
+	textTop: 5px;
+	style: TextStyle(semiboldTextStyle) {
+		font: font(12px semibold);
+	}
+}

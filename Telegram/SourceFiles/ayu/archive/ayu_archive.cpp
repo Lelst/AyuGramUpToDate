@@ -1324,6 +1324,87 @@ std::vector<AyuMessageBase> getEditedMessages(
 	return result;
 }
 
+std::vector<ChatEditRecord> getChatEditedMessages(
+		ID userId,
+		ID dialogId,
+		ID topicId,
+		ID minId,
+		ID maxId,
+		int totalLimit,
+		const std::string &searchQuery) {
+	std::lock_guard lock(gArchiveMutex);
+	const auto db = EnsureDatabaseLocked(false);
+	if (!db) {
+		return {};
+	}
+	const auto hasQuery = !searchQuery.empty();
+	const auto sql = hasQuery
+		? "SELECT m.id, m.user_id, m.dialog_id, m.grouped_id, m.peer_id, "
+		  "m.from_id, m.topic_id, m.message_id, m.date, m.flags, m.edit_date, "
+		  "m.views, m.post_author, m.entity_create_date, m.text, "
+		  "m.text_entities, m.media_kind, m.media_path, m.thumb_path, "
+		  "m.mime_type, m.media_meta, "
+		  "(SELECT n.text FROM archived_messages n "
+		  " WHERE n.user_id = m.user_id AND n.dialog_id = m.dialog_id "
+		  " AND n.message_id = m.message_id AND n.kind = 2 AND n.id > m.id "
+		  " ORDER BY n.id ASC LIMIT 1), "
+		  "(SELECT d.text FROM archived_messages d "
+		  " WHERE d.user_id = m.user_id AND d.dialog_id = m.dialog_id "
+		  " AND d.message_id = m.message_id AND d.kind IN (0, 1) "
+		  " ORDER BY d.id DESC LIMIT 1) "
+		  "FROM archived_messages m "
+		  "WHERE m.user_id = ?1 AND m.dialog_id = ?2 AND m.kind = 2 "
+		  "AND (m.topic_id = ?3 OR ?3 = 0) "
+		  "AND (m.id > ?4 OR ?4 = 0) "
+		  "AND (m.id < ?5 OR ?5 = 0) "
+		  "AND (m.text LIKE ?6 ESCAPE '\\' OR m.file_name LIKE ?6 ESCAPE '\\') "
+		  "ORDER BY m.id DESC LIMIT ?7;"
+		: "SELECT m.id, m.user_id, m.dialog_id, m.grouped_id, m.peer_id, "
+		  "m.from_id, m.topic_id, m.message_id, m.date, m.flags, m.edit_date, "
+		  "m.views, m.post_author, m.entity_create_date, m.text, "
+		  "m.text_entities, m.media_kind, m.media_path, m.thumb_path, "
+		  "m.mime_type, m.media_meta, "
+		  "(SELECT n.text FROM archived_messages n "
+		  " WHERE n.user_id = m.user_id AND n.dialog_id = m.dialog_id "
+		  " AND n.message_id = m.message_id AND n.kind = 2 AND n.id > m.id "
+		  " ORDER BY n.id ASC LIMIT 1), "
+		  "(SELECT d.text FROM archived_messages d "
+		  " WHERE d.user_id = m.user_id AND d.dialog_id = m.dialog_id "
+		  " AND d.message_id = m.message_id AND d.kind IN (0, 1) "
+		  " ORDER BY d.id DESC LIMIT 1) "
+		  "FROM archived_messages m "
+		  "WHERE m.user_id = ?1 AND m.dialog_id = ?2 AND m.kind = 2 "
+		  "AND (m.topic_id = ?3 OR ?3 = 0) "
+		  "AND (m.id > ?4 OR ?4 = 0) "
+		  "AND (m.id < ?5 OR ?5 = 0) "
+		  "ORDER BY m.id DESC LIMIT ?6;";
+	Statement stmt(db, sql);
+	if (!stmt.valid()) {
+		return {};
+	}
+	sqlite3_bind_int64(stmt.get(), 1, userId);
+	sqlite3_bind_int64(stmt.get(), 2, dialogId);
+	sqlite3_bind_int64(stmt.get(), 3, topicId);
+	sqlite3_bind_int64(stmt.get(), 4, minId);
+	sqlite3_bind_int64(stmt.get(), 5, maxId);
+	if (hasQuery) {
+		BindText(stmt.get(), 6, EscapeLikePattern(searchQuery));
+		sqlite3_bind_int(stmt.get(), 7, totalLimit);
+	} else {
+		sqlite3_bind_int(stmt.get(), 6, totalLimit);
+	}
+
+	auto result = std::vector<ChatEditRecord>();
+	while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+		result.push_back({
+			.message = ReadMessageRow(stmt.get()),
+			.nextEditText = ReadQString(stmt.get(), 21),
+			.deletedFallbackText = ReadQString(stmt.get(), 22),
+		});
+	}
+	return result;
+}
+
 bool hasDeletedMessages(ID userId, ID dialogId, ID topicId) {
 	std::lock_guard lock(gArchiveMutex);
 	const auto db = EnsureDatabaseLocked(false);

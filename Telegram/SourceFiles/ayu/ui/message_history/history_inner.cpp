@@ -367,6 +367,13 @@ InnerWidget::InnerWidget(
 		}
 	}, lifetime());
 
+	AyuSettings::getInstance().showEditHistoryDiffChanges(
+	) | rpl::on_next([=] {
+		if (isShowingEdits()) {
+			reload();
+		}
+	}, lifetime());
+
 	updateEmptyText();
 }
 
@@ -712,6 +719,9 @@ void InnerWidget::saveState(not_null<SectionMemento*> memento) {
 	_loadingUp = _loadingDown = false;
 	clearSelected();
 	clearViewPointers();
+	memento->setChatMode(_chatMode);
+	memento->setSavedDiffMode(
+		AyuSettings::getInstance().showEditHistoryDiff());
 	if (!_itemId) {
 		memento->setItems({}, {}, {}, false, true);
 		memento->setSearchQuery(base::take(_searchQuery));
@@ -719,6 +729,7 @@ void InnerWidget::saveState(not_null<SectionMemento*> memento) {
 		_messageIds.clear();
 		_itemIds.clear();
 		_itemsByData.clear();
+		_oldestEditedText.clear();
 		_upLoaded = false;
 		_downLoaded = true;
 		return;
@@ -735,6 +746,7 @@ void InnerWidget::saveState(not_null<SectionMemento*> memento) {
 		_downLoaded);
 	memento->setSearchQuery(base::take(_searchQuery));
 	_itemsByData.clear();
+	_oldestEditedText.clear();
 	_upLoaded = _downLoaded = true; // Don't load or handle anything anymore.
 }
 
@@ -742,20 +754,16 @@ void InnerWidget::restoreState(not_null<SectionMemento*> memento) {
 	clearSelected();
 	clearViewPointers();
 	if (!_itemId) {
-		++_loadRequestNum;
-		_loadingUp = _loadingDown = false;
-		_items.clear();
-		_messageIds.clear();
-		_itemIds.clear();
-		_itemsByData.clear();
-		_itemDates.clear();
-		_upLoaded = false;
-		_downLoaded = true;
+		_chatMode = memento->chatMode();
 		_searchQuery = memento->takeSearchQuery();
-		updateMinMaxIds();
-		updateEmptyText();
-		updateSize();
-		preloadMore(Direction::Up);
+		reload();
+		return;
+	}
+
+	if (const auto saved = memento->savedDiffMode();
+		saved && (*saved != AyuSettings::getInstance().showEditHistoryDiff())) {
+		_searchQuery = memento->takeSearchQuery();
+		reload();
 		return;
 	}
 
@@ -775,6 +783,38 @@ void InnerWidget::restoreState(not_null<SectionMemento*> memento) {
 	updateSize();
 }
 
+bool InnerWidget::isShowingEdits() const {
+	return _itemId || (_chatMode == ChatMode::Edits);
+}
+
+void InnerWidget::reload() {
+	++_loadRequestNum;
+	_loadingUp = false;
+	_loadingDown = false;
+	_upLoaded = false;
+	_downLoaded = true;
+	_oldestEditedText.clear();
+	clearSelected();
+	clearViewPointers();
+	_items.clear();
+	_messageIds.clear();
+	_itemIds.clear();
+	_itemsByData.clear();
+	_itemDates.clear();
+	updateMinMaxIds();
+	updateEmptyText();
+	updateSize();
+	preloadMore(Direction::Up);
+}
+
+void InnerWidget::setChatMode(ChatMode mode) {
+	if (_itemId || _chatMode == mode) {
+		return;
+	}
+	_chatMode = mode;
+	reload();
+}
+
 void InnerWidget::clearViewPointers() {
 	mouseActionCancel();
 	_selectedItem = nullptr;
@@ -788,24 +828,8 @@ void InnerWidget::applySearch(const QString &query) {
 		return;
 	}
 	if (_searchQuery != query) {
-		++_loadRequestNum;
-		_loadingUp = false;
-		_loadingDown = false;
-
 		_searchQuery = query;
-		_upLoaded = false;
-		_downLoaded = true;
-		clearSelected();
-		clearViewPointers();
-		_items.clear();
-		_messageIds.clear();
-		_itemIds.clear();
-		_itemsByData.clear();
-		_itemDates.clear();
-		updateMinMaxIds();
-		updateEmptyText();
-		updateSize();
-		preloadMore(Direction::Up);
+		reload();
 	}
 }
 
@@ -834,11 +858,36 @@ void InnerWidget::preloadMore(Direction direction) {
 	const auto dialogId = getDialogIdFromPeer(
 		item ? item->history()->peer : _peer);
 	const auto edited = (item != nullptr);
+	const auto chatEdits = !_itemId && (_chatMode == ChatMode::Edits);
 	const auto editedId = item ? ID(item->id.bare) : ID();
 	const auto topicId = _topicId;
 	const auto searchQuery = _searchQuery.toStdString();
 
 	const auto weak = base::make_weak(this);
+
+	if (chatEdits) {
+		crl::async([=] {
+			auto records = AyuArchive::getChatEditedMessages(
+				userId,
+				dialogId,
+				topicId,
+				minId,
+				maxId,
+				perPage,
+				searchQuery);
+			crl::on_main([=, records = std::move(records)] {
+				if (!weak || reqNum != _loadRequestNum) {
+					return;
+				}
+				auto &loadingFlagRef = (direction == Direction::Up)
+					? _loadingUp
+					: _loadingDown;
+				loadingFlagRef = false;
+				addChatEditedMessages(direction, records);
+			});
+		});
+		return;
+	}
 
 	crl::async([=] {
 		auto messages = std::vector<AyuMessageBase>();
@@ -892,6 +941,7 @@ void InnerWidget::addMessages(
 	auto &addToItems = up ? _items : newItemsForDownDirection;
 	addToItems.reserve(oldItemsCount + messages.size() * 2);
 
+	const auto showDiff = AyuSettings::getInstance().showEditHistoryDiff();
 	for (auto idx = size_t(0); idx < messages.size(); ++idx) {
 		const auto &message = messages[idx];
 		const auto id = _itemId
@@ -914,9 +964,13 @@ void InnerWidget::addMessages(
 			addToItems.push_back(std::move(item));
 			++count;
 		};
-		const auto compareNewerText = _itemId
+		const auto compareNewerText = (_itemId && showDiff)
 			? ((idx == 0)
-				? (editedItem() ? editedItem()->originalText().text : QString())
+				? ((up && !_oldestEditedText.isEmpty())
+					? _oldestEditedText
+					: (editedItem()
+						? editedItem()->originalText().text
+						: QString()))
 				: QString::fromStdString(messages[idx - 1].text))
 			: QString();
 		GenerateItems(
@@ -928,6 +982,86 @@ void InnerWidget::addMessages(
 		if (count > 1) {
 			// Reverse the inner order of the added messages, because we load messages
 			// from bottom to top but inside one message they go from top to bottom.
+			const auto full = addToItems.size();
+			const auto from = full - count;
+			for (auto i = 0, toReverse = count / 2; i != toReverse; ++i) {
+				std::swap(addToItems[from + i], addToItems[full - i - 1]);
+			}
+		}
+	}
+	if (_itemId && up && !messages.empty()) {
+		_oldestEditedText = QString::fromStdString(messages.back().text);
+	}
+	const auto newItemsCount = _items.size()
+		+ (up ? 0 : newItemsForDownDirection.size());
+	if (newItemsCount != oldItemsCount) {
+		if (!up) {
+			for (auto &item : _items) {
+				newItemsForDownDirection.push_back(std::move(item));
+			}
+			_items = std::move(newItemsForDownDirection);
+		}
+		updateMinMaxIds();
+		itemsAdded(direction, newItemsCount - oldItemsCount);
+	}
+	update();
+}
+
+void InnerWidget::addChatEditedMessages(
+		Direction direction,
+		const std::vector<AyuArchive::ChatEditRecord> &records) {
+	const auto up = (direction == Direction::Up);
+	if (records.empty()) {
+		(up ? _upLoaded : _downLoaded) = true;
+		update();
+		return;
+	}
+
+	auto newItemsForDownDirection = std::vector<OwnedItem>();
+	const auto oldItemsCount = _items.size();
+	auto &addToItems = up ? _items : newItemsForDownDirection;
+	addToItems.reserve(oldItemsCount + records.size() * 2);
+
+	const auto showDiff = AyuSettings::getInstance().showEditHistoryDiff();
+	for (const auto &record : records) {
+		const auto &message = record.message;
+		const auto id = message.fakeId;
+		if (_messageIds.find(id) != _messageIds.end()) {
+			continue;
+		}
+		auto count = 0;
+		const auto addOne = [&](
+				OwnedItem item,
+				TimeId sentDate,
+				MsgId realId) {
+			if (sentDate) {
+				_itemDates.emplace(item->data(), sentDate);
+			}
+			_messageIds.emplace(id);
+			_itemIds.emplace(item->data(), id);
+			_itemsByData.emplace(item->data(), item.get());
+			addToItems.push_back(std::move(item));
+			++count;
+		};
+		auto compareNewerText = QString();
+		if (showDiff) {
+			if (!record.nextEditText.isEmpty()) {
+				compareNewerText = record.nextEditText;
+			} else if (const auto live = session().data().message(
+					_peer->id,
+					MsgId(message.messageId))) {
+				compareNewerText = live->originalText().text;
+			} else {
+				compareNewerText = record.deletedFallbackText;
+			}
+		}
+		GenerateItems(
+			this,
+			_history,
+			message,
+			addOne,
+			compareNewerText);
+		if (count > 1) {
 			const auto full = addToItems.size();
 			const auto from = full - count;
 			for (auto i = 0, toReverse = count / 2; i != toReverse; ++i) {
@@ -1514,7 +1648,7 @@ void InnerWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 				const auto userId = ID(
 					session().userId().bare & PeerId::kChatTypeMask);
 				const auto dialogId = getDialogIdFromPeer(_peer);
-				const auto archivedPath = _itemId
+				const auto archivedPath = isShowingEdits()
 					? AyuArchive::getArchivedMediaAbsolutePathByFakeId(
 						itemIt->second)
 					: AyuArchive::getArchivedMediaAbsolutePath(
@@ -1858,7 +1992,7 @@ not_null<Data::Thread*> InnerWidget::replyThread() const {
 }
 
 bool InnerWidget::canReply() const {
-	return (!_itemId || editedItem()) && Data::CanSendTexts(replyThread());
+	return (!isShowingEdits() || editedItem()) && Data::CanSendTexts(replyThread());
 }
 
 HistoryItem *InnerWidget::editedItem() const {
@@ -1866,7 +2000,7 @@ HistoryItem *InnerWidget::editedItem() const {
 }
 
 HistoryItem *InnerWidget::replyTarget(not_null<HistoryItem*> item) {
-	if (_itemId) {
+	if (isShowingEdits()) {
 		return editedItem();
 	}
 	const auto i = _itemIds.find(item);
@@ -2042,7 +2176,7 @@ void InnerWidget::deleteItemsConfirmed(const MessageIdsList &ids) {
 		if (i == end(_itemIds)) {
 			continue;
 		}
-		if (_itemId) {
+		if (isShowingEdits()) {
 			AyuMessages::removeEditedMessage(i->second);
 		} else {
 			AyuMessages::removeDeletedMessage(_peer, i->second);

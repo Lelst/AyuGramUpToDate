@@ -1925,18 +1925,154 @@ void restoreExpiredMedia(
 
 namespace {
 
+[[nodiscard]] bool IsDiffWordChar(QChar ch) {
+	return ch.isLetterOrNumber() || ch == QChar('_');
+}
+
+[[nodiscard]] bool IsDiffApostrophe(QChar ch) {
+	return ch == QChar('\'') || ch == QChar(0x2019);
+}
+
 [[nodiscard]] std::vector<QString> TokenizeForDiff(const QString &text) {
 	auto tokens = std::vector<QString>();
 	const auto len = int(text.size());
 	for (auto i = 0; i < len;) {
-		const auto isSpace = text[i].isSpace();
-		const auto start = i;
-		while (i < len && text[i].isSpace() == isSpace) {
+		const auto ch = text[i];
+		if (ch == QChar('\n')) {
+			tokens.push_back(u"\n"_q);
+			++i;
+		} else if (ch.isSpace()) {
+			const auto start = i;
+			while (i < len && text[i].isSpace() && text[i] != QChar('\n')) {
+				++i;
+			}
+			tokens.push_back(text.mid(start, i - start));
+		} else if (IsDiffWordChar(ch)) {
+			const auto start = i;
+			while (i < len) {
+				if (IsDiffWordChar(text[i])) {
+					++i;
+				} else if (i > start
+					&& i + 1 < len
+					&& IsDiffApostrophe(text[i])
+					&& IsDiffWordChar(text[i + 1])) {
+					++i;
+				} else {
+					break;
+				}
+			}
+			tokens.push_back(text.mid(start, i - start));
+		} else {
+			tokens.push_back(text.mid(i, 1));
 			++i;
 		}
-		tokens.push_back(text.mid(start, i - start));
 	}
 	return tokens;
+}
+
+struct DiffTrimmedRun {
+	QString leading;
+	QString core;
+	QString trailing;
+};
+
+[[nodiscard]] DiffTrimmedRun SplitTrimmedWhitespace(const QString &text) {
+	auto left = 0;
+	auto right = int(text.size());
+	while (left < right && text[left].isSpace()) {
+		++left;
+	}
+	while (right > left && text[right - 1].isSpace()) {
+		--right;
+	}
+	return {
+		.leading = text.left(left),
+		.core = text.mid(left, right - left),
+		.trailing = text.mid(right),
+	};
+}
+
+void AppendInlineHunk(
+		TextWithEntities &out,
+		const QString &removed,
+		const QString &added) {
+	const auto r = SplitTrimmedWhitespace(removed);
+	const auto a = SplitTrimmedWhitespace(added);
+	const auto lead = a.leading.isEmpty() ? r.leading : a.leading;
+	const auto trail = a.trailing.isEmpty() ? r.trailing : a.trailing;
+	if (!lead.isEmpty()) {
+		out.append(lead);
+	}
+	if (!r.core.isEmpty() && !a.core.isEmpty()) {
+		out.append(Ui::Text::StrikeOut(r.core));
+		out.append(u" → "_q);
+		out.append(Ui::Text::Bold(a.core));
+	} else if (!r.core.isEmpty()) {
+		out.append(Ui::Text::StrikeOut(r.core));
+	} else if (!a.core.isEmpty()) {
+		out.append(Ui::Text::Bold(a.core));
+	}
+	if (!trail.isEmpty()) {
+		out.append(trail);
+	}
+}
+
+void AppendStyledSegment(
+		TextWithEntities &out,
+		const QString &text,
+		bool isRemoved) {
+	if (text.isEmpty()) {
+		return;
+	}
+	auto pos = 0;
+	const auto len = int(text.size());
+	while (pos < len) {
+		const auto nl = text.indexOf(QChar('\n'), pos);
+		const auto end = (nl < 0) ? len : nl;
+		if (end > pos) {
+			const auto parts = SplitTrimmedWhitespace(text.mid(pos, end - pos));
+			if (!parts.leading.isEmpty()) {
+				out.append(parts.leading);
+			}
+			if (!parts.core.isEmpty()) {
+				out.append(isRemoved
+					? Ui::Text::StrikeOut(parts.core)
+					: Ui::Text::Bold(parts.core));
+			}
+			if (!parts.trailing.isEmpty()) {
+				out.append(parts.trailing);
+			}
+		}
+		if (nl >= 0) {
+			out.append(u"\n"_q);
+			pos = nl + 1;
+		} else {
+			break;
+		}
+	}
+}
+
+[[nodiscard]] TextWithEntities BuildHighlightedSide(
+		const std::vector<QString> &tokens,
+		const std::vector<bool> &mask,
+		bool isRemoved) {
+	auto out = TextWithEntities();
+	auto pending = QString();
+	for (auto i = size_t(0); i < tokens.size(); ++i) {
+		if (mask[i]) {
+			pending.append(tokens[i]);
+		} else {
+			if (!pending.isEmpty()) {
+				AppendStyledSegment(out, pending, isRemoved);
+				pending.clear();
+			}
+			out.append(tokens[i]);
+		}
+	}
+	if (!pending.isEmpty()) {
+		AppendStyledSegment(out, pending, isRemoved);
+	}
+	return out;
 }
 
 } // namespace
@@ -1944,78 +2080,157 @@ namespace {
 TextWithEntities buildEditDiffText(
 		const TextWithEntities &oldText,
 		const QString &newerText) {
-	constexpr auto kMaxDiffTokens = 400;
+	constexpr auto kMaxDiffTokens = 500;
+	constexpr auto kInlineMaxLength = 160;
+	constexpr auto kInlineMinOverlapPct = 35;
+	constexpr auto kBeforeAfterMinOverlapPct = 25;
 	if (oldText.text.isEmpty()
 		|| newerText.isEmpty()
 		|| oldText.text == newerText) {
 		return oldText;
 	}
+
 	const auto a = TokenizeForDiff(oldText.text);
 	const auto b = TokenizeForDiff(newerText);
 	const auto n = int(a.size());
 	const auto m = int(b.size());
-	if (n == 0 || m == 0 || n > kMaxDiffTokens || m > kMaxDiffTokens) {
-		return oldText;
-	}
+	const auto lcsSkipped = (n == 0
+		|| m == 0
+		|| n > kMaxDiffTokens
+		|| m > kMaxDiffTokens);
 
-	const auto cols = m + 1;
-	auto dp = std::vector<int>((n + 1) * cols, 0);
-	for (auto i = n - 1; i >= 0; --i) {
-		for (auto j = m - 1; j >= 0; --j) {
+	auto dp = std::vector<int>();
+	auto removedMask = std::vector<bool>();
+	auto addedMask = std::vector<bool>();
+	auto matchedChars = int64(0);
+	auto hunkCount = 0;
+
+	if (!lcsSkipped) {
+		const auto cols = m + 1;
+		dp.assign((n + 1) * cols, 0);
+		for (auto i = n - 1; i >= 0; --i) {
+			for (auto j = m - 1; j >= 0; --j) {
+				if (a[i] == b[j]) {
+					dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)] + 1;
+				} else {
+					dp[i * cols + j] = std::max(
+						dp[(i + 1) * cols + j],
+						dp[i * cols + (j + 1)]);
+				}
+			}
+		}
+
+		removedMask.assign(size_t(n), false);
+		addedMask.assign(size_t(m), false);
+		auto i = 0;
+		auto j = 0;
+		auto inHunk = false;
+		while (i < n && j < m) {
 			if (a[i] == b[j]) {
-				dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)] + 1;
+				matchedChars += a[i].size();
+				inHunk = false;
+				++i;
+				++j;
 			} else {
-				dp[i * cols + j] = std::max(
-					dp[(i + 1) * cols + j],
-					dp[i * cols + (j + 1)]);
+				if (!inHunk) {
+					++hunkCount;
+					inHunk = true;
+				}
+				if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
+					removedMask[size_t(i)] = true;
+					++i;
+				} else {
+					addedMask[size_t(j)] = true;
+					++j;
+				}
+			}
+		}
+		if (i < n || j < m) {
+			if (!inHunk) {
+				++hunkCount;
+			}
+			while (i < n) {
+				removedMask[size_t(i)] = true;
+				++i;
+			}
+			while (j < m) {
+				addedMask[size_t(j)] = true;
+				++j;
 			}
 		}
 	}
 
-	auto result = TextWithEntities();
-	auto i = 0;
-	auto j = 0;
-	auto pendingRemoved = QString();
-	auto pendingAdded = QString();
-	const auto flushPending = [&] {
-		if (!pendingRemoved.isEmpty()) {
-			result.append(Ui::Text::StrikeOut(pendingRemoved));
-			pendingRemoved.clear();
-		}
-		if (!pendingAdded.isEmpty()) {
-			auto added = Ui::Text::Bold(pendingAdded);
-			added.entities.push_back(EntityInText(
-				EntityType::Underline,
-				0,
-				int(added.text.size())));
-			result.append(std::move(added));
-			pendingAdded.clear();
-		}
-	};
+	const auto maxLen = std::max(oldText.text.size(), newerText.size());
+	const auto overlapPct = (maxLen > 0)
+		? int((matchedChars * 100) / maxLen)
+		: 0;
 
-	while (i < n && j < m) {
-		if (a[i] == b[j]) {
-			flushPending();
-			result.append(a[i]);
-			++i;
-			++j;
-		} else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
+	const auto useInline = !lcsSkipped
+		&& !oldText.text.contains(QChar('\n'))
+		&& !newerText.contains(QChar('\n'))
+		&& oldText.text.size() <= kInlineMaxLength
+		&& newerText.size() <= kInlineMaxLength
+		&& hunkCount >= 1
+		&& hunkCount <= 2
+		&& overlapPct >= kInlineMinOverlapPct;
+
+	if (useInline) {
+		const auto cols = m + 1;
+		auto result = TextWithEntities();
+		auto pendingRemoved = QString();
+		auto pendingAdded = QString();
+		const auto flush = [&] {
+			if (!pendingRemoved.isEmpty() || !pendingAdded.isEmpty()) {
+				AppendInlineHunk(result, pendingRemoved, pendingAdded);
+				pendingRemoved.clear();
+				pendingAdded.clear();
+			}
+		};
+		auto i = 0;
+		auto j = 0;
+		while (i < n && j < m) {
+			if (a[i] == b[j]) {
+				flush();
+				result.append(a[i]);
+				++i;
+				++j;
+			} else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
+				pendingRemoved.append(a[i]);
+				++i;
+			} else {
+				pendingAdded.append(b[j]);
+				++j;
+			}
+		}
+		while (i < n) {
 			pendingRemoved.append(a[i]);
 			++i;
-		} else {
+		}
+		while (j < m) {
 			pendingAdded.append(b[j]);
 			++j;
 		}
+		flush();
+		return result;
 	}
-	while (i < n) {
-		pendingRemoved.append(a[i]);
-		++i;
+
+	auto before = TextWithEntities();
+	auto after = TextWithEntities();
+	if (!lcsSkipped && overlapPct >= kBeforeAfterMinOverlapPct) {
+		before = BuildHighlightedSide(a, removedMask, true);
+		after = BuildHighlightedSide(b, addedMask, false);
+	} else {
+		before = { oldText.text };
+		after = { newerText };
 	}
-	while (j < m) {
-		pendingAdded.append(b[j]);
-		++j;
-	}
-	flushPending();
+
+	auto result = Ui::Text::Italic(tr::ayu_EditDiffBefore(tr::now) + u":"_q);
+	result.append(u"\n"_q);
+	result.append(std::move(before));
+	result.append(u"\n\n"_q);
+	result.append(Ui::Text::Italic(tr::ayu_EditDiffAfter(tr::now) + u":"_q));
+	result.append(u"\n"_q);
+	result.append(std::move(after));
 	return result;
 }
 

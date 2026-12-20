@@ -998,6 +998,12 @@ void AyuSettings::setDrawerButtonsOrder(std::vector<std::string> val) {
 	save();
 }
 
+void AyuSettings::setShowEditHistoryDiff(bool val) {
+	if (_showEditHistoryDiff.current() == val) return;
+	_showEditHistoryDiff = val;
+	save();
+}
+
 void AyuSettings::setArchivePrivateChats(bool val) {
 	if (_archivePrivateChats.current() == val) return;
 	_archivePrivateChats = val;
@@ -1297,6 +1303,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"showClearArchiveInDrawer", s._showClearArchiveInDrawer.current()},
 		{"showLocalBookmarksInDrawer", s._showLocalBookmarksInDrawer.current()},
 		{"drawerButtonsOrder", s._drawerButtonsOrder.current()},
+		{"showEditHistoryDiff", s._showEditHistoryDiff.current()},
 		{"archivePrivateChats", s._archivePrivateChats.current()},
 		{"archiveGroups", s._archiveGroups.current()},
 		{"archiveChannels", s._archiveChannels.current()},
@@ -1425,6 +1432,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._showClearArchiveInDrawer = ValueOr(j, "showClearArchiveInDrawer", defaults._showClearArchiveInDrawer.current());
 	s._showLocalBookmarksInDrawer = ValueOr(j, "showLocalBookmarksInDrawer", defaults._showLocalBookmarksInDrawer.current());
 	s._drawerButtonsOrder = ValueOr(j, "drawerButtonsOrder", defaults._drawerButtonsOrder.current());
+	s._showEditHistoryDiff = ValueOr(j, "showEditHistoryDiff", defaults._showEditHistoryDiff.current());
 	s._archivePrivateChats = ValueOr(j, "archivePrivateChats", defaults._archivePrivateChats.current());
 	s._archiveGroups = ValueOr(j, "archiveGroups", defaults._archiveGroups.current());
 	s._archiveChannels = ValueOr(j, "archiveChannels", defaults._archiveChannels.current());

@@ -76,6 +76,12 @@ struct ArchiveStats {
 	int64 totalBytes = 0;
 };
 
+struct ChatEditRecord {
+	AyuMessageBase message;
+	QString nextEditText;
+	QString deletedFallbackText;
+};
+
 void initialize();
 void shutdown();
 
@@ -146,6 +152,14 @@ void updateMediaPaths(
 	ID minId,
 	ID maxId,
 	int totalLimit);
+[[nodiscard]] std::vector<ChatEditRecord> getChatEditedMessages(
+	ID userId,
+	ID dialogId,
+	ID topicId,
+	ID minId,
+	ID maxId,
+	int totalLimit,
+	const std::string &searchQuery = std::string());
 
 [[nodiscard]] bool hasDeletedMessages(ID userId, ID dialogId, ID topicId);
 [[nodiscard]] bool hasRevisions(ID userId, ID dialogId, ID messageId);

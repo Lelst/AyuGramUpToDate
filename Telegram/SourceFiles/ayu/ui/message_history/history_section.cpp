@@ -7,6 +7,7 @@
 #include "ayu/ui/message_history/history_section.h"
 
 #include "apiwrap.h"
+#include "ayu/ayu_settings.h"
 #include "ayu/features/message_shot/message_shot.h"
 #include "ayu/ui/message_history/history_inner.h"
 #include "base/timer.h"
@@ -16,6 +17,7 @@
 #include "history/view/history_view_top_bar_widget.h"
 #include "info/profile/info_profile_values.h"
 #include "lang/lang_keys.h"
+#include "lang_auto.h"
 #include "profile/profile_back_button.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/chat/chat_style.h"
@@ -31,6 +33,7 @@
 #include "window/window_adaptive.h"
 #include "window/window_session_controller.h"
 
+#include "styles/style_ayu_styles.h"
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 #include "styles/style_info.h"
@@ -47,6 +50,9 @@ public:
 
 	[[nodiscard]] rpl::producer<> searchCancelRequests() const;
 	[[nodiscard]] rpl::producer<QString> searchRequests() const;
+	[[nodiscard]] rpl::producer<ChatMode> chatModeChanges() const;
+
+	void setChatMode(ChatMode mode, bool notify = true);
 
 	// When animating mode is enabled the content is hidden and the
 	// whole fixed bar acts like a back button.
@@ -67,13 +73,19 @@ private:
 	void searchUpdated();
 	void applySearch();
 	void searchAnimationCallback();
+	void updateTogglesVisibility();
+	[[nodiscard]] bool searchOverlayActive() const;
 
 	not_null<Window::SessionController*> _controller;
 	not_null<PeerData*> _peer;
+	rpl::variable<ChatMode> _chatMode = ChatMode::Deleted;
+	rpl::event_stream<ChatMode> _chatModeChanges;
 	object_ptr<Ui::InputField> _field;
 	object_ptr<Profile::BackButton> _backButton;
 	object_ptr<Ui::IconButton> _search;
 	object_ptr<Ui::CrossButton> _cancel;
+	object_ptr<Ui::RoundButton> _modeToggle;
+	object_ptr<Ui::RoundButton> _diffToggle;
 
 	Ui::Animations::Simple _searchShownAnimation;
 	bool _searchShown = false;
@@ -116,11 +128,58 @@ FixedBar::FixedBar(
 , _backButton(this)
 , _search(this, st::topBarSearch)
 , _cancel(this, st::historyAdminLogCancelSearch)
+, _modeToggle(searchEnabled
+	? object_ptr<Ui::RoundButton>(
+		this,
+		tr::ayu_HistoryModeDeleted(),
+		st::ayuHistoryTopBarPill)
+	: object_ptr<Ui::RoundButton>{ nullptr })
+, _diffToggle(
+	this,
+	AyuSettings::getInstance().showEditHistoryDiffValue(
+	) | rpl::map([](bool enabled) {
+		return enabled
+			? tr::ayu_HistoryDiffMode(tr::now)
+			: tr::ayu_HistoryDefaultMode(tr::now);
+	}),
+	st::ayuHistoryTopBarPill)
 , _searchEnabled(searchEnabled) {
 	_backButton->moveToLeft(0, 0);
 	_backButton->setClickedCallback([=] { goBack(); });
 	_search->setClickedCallback([=] { showSearch(); });
 	_cancel->setClickedCallback([=] { cancelSearch(); });
+	if (_modeToggle) {
+		_modeToggle->setFullRadius(true);
+		_modeToggle->setTextTransform(
+			Ui::RoundButtonTextTransform::NoTransform);
+		_modeToggle->setText(_chatMode.value() | rpl::map([](ChatMode mode) {
+			return (mode == ChatMode::Edits)
+				? tr::ayu_HistoryModeEdits(tr::now)
+				: tr::ayu_HistoryModeDeleted(tr::now);
+		}));
+		_modeToggle->setClickedCallback([=] {
+			setChatMode((_chatMode.current() == ChatMode::Deleted)
+				? ChatMode::Edits
+				: ChatMode::Deleted);
+		});
+		_modeToggle->setWidthChangedCallback([=] {
+			if (width() > 0) {
+				resizeToWidth(width());
+			}
+		});
+	}
+	_diffToggle->setFullRadius(true);
+	_diffToggle->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
+	_diffToggle->setClickedCallback([=] {
+		auto &settings = AyuSettings::getInstance();
+		settings.setShowEditHistoryDiff(!settings.showEditHistoryDiff());
+	});
+	_diffToggle->setWidthChangedCallback([=] {
+		if (width() > 0) {
+			resizeToWidth(width());
+		}
+	});
+	updateTogglesVisibility();
 	_field->hide();
 	_field->cancelled() | rpl::on_next([=] {
 		cancelSearch();
@@ -179,6 +238,7 @@ void FixedBar::toggleSearch() {
 	} else {
 		_searchCancelRequests.fire({});
 	}
+	updateTogglesVisibility();
 }
 
 void FixedBar::searchAnimationCallback() {
@@ -192,6 +252,7 @@ void FixedBar::searchAnimationCallback() {
 		_search->setCursor(
 			_searchShown ? style::cur_default : style::cur_pointer);
 		_backButton->setOpacity(1.);
+		updateTogglesVisibility();
 	}
 	resizeToWidth(width());
 }
@@ -228,8 +289,46 @@ rpl::producer<QString> FixedBar::searchRequests() const {
 	return _searchRequests.events();
 }
 
+rpl::producer<ChatMode> FixedBar::chatModeChanges() const {
+	return _chatModeChanges.events();
+}
+
+void FixedBar::setChatMode(ChatMode mode, bool notify) {
+	if (_chatMode.current() == mode) {
+		return;
+	}
+	_chatMode = mode;
+	updateTogglesVisibility();
+	if (width() > 0) {
+		resizeToWidth(width());
+	}
+	if (notify) {
+		_chatModeChanges.fire_copy(mode);
+	}
+}
+
+bool FixedBar::searchOverlayActive() const {
+	return _searchShown || _searchShownAnimation.animating();
+}
+
+void FixedBar::updateTogglesVisibility() {
+	if (_animatingMode || searchOverlayActive()) {
+		if (_modeToggle) {
+			_modeToggle->hide();
+		}
+		_diffToggle->hide();
+		return;
+	}
+	if (_modeToggle) {
+		_modeToggle->setVisible(_searchEnabled);
+	}
+	_diffToggle->setVisible(
+		!_searchEnabled || (_chatMode.current() == ChatMode::Edits));
+}
+
 int FixedBar::resizeGetHeight(int newWidth) {
 	const auto offset = st::historySendRight + st::lineWidth;
+	const auto gap = style::ConvertScale(6);
 	const auto searchShownLeft = st::topBarArrowPadding.left();
 	const auto searchHiddenLeft = _searchEnabled
 		? newWidth - _search->width() - offset
@@ -243,14 +342,41 @@ int FixedBar::resizeGetHeight(int newWidth) {
 	if (_searchEnabled) {
 		_search->moveToLeft(searchCurrentLeft, 0);
 	}
+	const auto newHeight = _backButton->height();
+	const auto searchActive = searchOverlayActive();
+	auto rightEdge = searchHiddenLeft;
+	if (!searchActive && !_animatingMode) {
+		if (_searchEnabled) {
+			if (_modeToggle) {
+				rightEdge -= gap + _modeToggle->width();
+				_modeToggle->moveToLeft(
+					rightEdge,
+					(newHeight - _modeToggle->height()) / 2);
+			}
+			if (_chatMode.current() == ChatMode::Edits) {
+				rightEdge -= gap + _diffToggle->width();
+				_diffToggle->moveToLeft(
+					rightEdge,
+					(newHeight - _diffToggle->height()) / 2);
+			}
+		} else {
+			rightEdge = newWidth - style::ConvertScale(12)
+				- _diffToggle->width();
+			_diffToggle->moveToLeft(
+				rightEdge,
+				(newHeight - _diffToggle->height()) / 2);
+		}
+	}
+	const auto backWidth = (!searchActive && !_animatingMode)
+		? std::min(searchCurrentLeft, rightEdge)
+		: searchCurrentLeft;
 	_backButton->setOpacity(1. - searchShown);
-	_backButton->resizeToWidth(searchCurrentLeft);
+	_backButton->resizeToWidth(std::max(backWidth, 0));
 	_backButton->moveToLeft(0, 0);
 
 	const auto cancelLeft = newWidth - _cancel->width() - offset;
 	_cancel->moveToLeft(cancelLeft, 0);
 
-	const auto newHeight = _backButton->height();
 	const auto fieldLeft = searchShownLeft + _search->width();
 	_field->setGeometryToLeft(
 		fieldLeft,
@@ -276,6 +402,7 @@ void FixedBar::setAnimatingMode(bool enabled) {
 			if (!_searchEnabled) {
 				_search->hide();
 			}
+			updateTogglesVisibility();
 		}
 		show();
 	}
@@ -318,6 +445,10 @@ Widget::Widget(
 	_fixedBar->searchRequests(
 	) | rpl::on_next([=](const QString &query) {
 		_inner->applySearch(query);
+	}, lifetime());
+	_fixedBar->chatModeChanges(
+	) | rpl::on_next([=](ChatMode mode) {
+		_inner->setChatMode(mode);
 	}, lifetime());
 	_fixedBar->show();
 
@@ -517,6 +648,9 @@ void Widget::saveState(not_null<SectionMemento*> memento) {
 }
 
 void Widget::restoreState(not_null<SectionMemento*> memento) {
+	if (!_itemId) {
+		_fixedBar->setChatMode(memento->chatMode(), false);
+	}
 	_inner->restoreState(memento);
 	const auto scrollTop = memento->getScrollTop();
 	_scroll->scrollToY(scrollTop);

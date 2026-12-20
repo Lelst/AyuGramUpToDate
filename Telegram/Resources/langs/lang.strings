@@ -10224,3 +10224,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "ayu_LocalBookmarkPeerUnavailable" = "This chat is not currently loaded.";
 "ayu_DrawerOrderHint" = "Drag items to reorder buttons in the sidebar.";
 "ayu_DrawerOrderReset" = "Reset Drawer Order";
+"ayu_EditDiffBefore" = "Before";
+"ayu_EditDiffAfter" = "After";
+"ayu_HistoryModeDeleted" = "Deleted";
+"ayu_HistoryModeEdits" = "Edits";
+"ayu_HistoryDiffMode" = "Diff";
+"ayu_HistoryDefaultMode" = "Default";
