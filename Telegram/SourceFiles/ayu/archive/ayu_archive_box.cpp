@@ -7,6 +7,7 @@
 #include "ayu/archive/ayu_archive_box.h"
 
 #include "ayu/archive/ayu_archive.h"
+#include "ayu/ui/message_history/history_section.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "boxes/peer_list_box.h"
 #include "core/application.h"
@@ -24,21 +25,27 @@
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/effects/ripple_animation.h"
 #include "ui/empty_userpic.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_entity.h"
 #include "ui/userpic_view.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/wrap/padding_wrap.h"
 #include "window/window_session_controller.h"
 
+#include "styles/style_boxes.h"
 #include "styles/style_layers.h"
+#include "styles/style_menu_icons.h"
 #include "styles/style_widgets.h"
 
 #include <QtGui/QPainter>
 
 #include <cstdlib>
 #include <map>
+#include <memory>
 
 namespace AyuArchive {
 namespace {
@@ -68,6 +75,37 @@ namespace {
 		return u"@"_q + summary.username;
 	}
 	return u"ID: %1"_q.arg(std::abs(summary.dialogId));
+}
+
+[[nodiscard]] not_null<PeerData*> ResolveOrCreatePeerForSummary(
+		not_null<Main::Session*> session,
+		const PeerSummary &summary) {
+	if (const auto loaded = ResolvePeerForDialog(session, summary.dialogId)) {
+		return loaded;
+	}
+	const auto bare = uint64(std::abs(summary.dialogId));
+	if (summary.peerType == 2) {
+		return session->data().channel(ChannelId(bare));
+	}
+	if (summary.peerType == 1) {
+		return session->data().chat(ChatId(bare));
+	}
+	return session->data().user(UserId(bare));
+}
+
+void OpenArchivedChatHistory(
+		not_null<Window::SessionController*> controller,
+		const PeerSummary &summary) {
+	const auto peer = ResolveOrCreatePeerForSummary(
+		&controller->session(),
+		summary);
+	const auto fallbackTitle = FallbackTitle(summary);
+	controller->hideLayer();
+	controller->showSection(std::make_shared<MessageHistory::SectionMemento>(
+		peer,
+		FullMsgId(),
+		ID(0),
+		fallbackTitle));
 }
 
 [[nodiscard]] QString FormatPeerStatus(const PeerSummary &summary) {
@@ -141,6 +179,20 @@ public:
 	[[nodiscard]] auto generateNameWords() const
 		-> const base::flat_set<QString> & override;
 
+	QSize rightActionSize() const override;
+	QMargins rightActionMargins() const override;
+	void rightActionPaint(
+		QPainter &p,
+		int x,
+		int y,
+		int outerWidth,
+		bool selected,
+		bool actionSelected) override;
+	void rightActionAddRipple(
+		QPoint point,
+		Fn<void()> updateCallback) override;
+	void rightActionStopLastRipple() override;
+
 private:
 	void fillSearchIndex();
 
@@ -150,6 +202,7 @@ private:
 	QString _displayName;
 	base::flat_set<QChar> _nameFirstLetters;
 	base::flat_set<QString> _nameWords;
+	std::unique_ptr<Ui::RippleAnimation> _actionRipple;
 
 };
 
@@ -226,6 +279,63 @@ auto ArchivePeerRow::generateNameWords() const
 	return _nameWords;
 }
 
+QSize ArchivePeerRow::rightActionSize() const {
+	const auto side = style::ConvertScale(32);
+	return QSize(side, side);
+}
+
+QMargins ArchivePeerRow::rightActionMargins() const {
+	const auto size = rightActionSize();
+	const auto itemHeight = st::peerListBox.item.height;
+	return QMargins(
+		0,
+		(itemHeight - size.height()) / 2,
+		style::ConvertScale(10),
+		0);
+}
+
+void ArchivePeerRow::rightActionPaint(
+		QPainter &p,
+		int x,
+		int y,
+		int outerWidth,
+		bool selected,
+		bool actionSelected) {
+	if (_actionRipple) {
+		_actionRipple->paint(p, x, y, outerWidth);
+		if (_actionRipple->empty()) {
+			_actionRipple.reset();
+		}
+	}
+	const auto size = rightActionSize();
+	const auto &icon = st::menuIconShowInChat;
+	const auto iconX = x + (size.width() - icon.width()) / 2;
+	const auto iconY = y + (size.height() - icon.height()) / 2;
+	p.save();
+	p.setOpacity(actionSelected ? 1. : 0.72);
+	icon.paint(p, iconX, iconY, outerWidth);
+	p.restore();
+}
+
+void ArchivePeerRow::rightActionAddRipple(
+		QPoint point,
+		Fn<void()> updateCallback) {
+	if (!_actionRipple) {
+		auto mask = Ui::RippleAnimation::EllipseMask(rightActionSize());
+		_actionRipple = std::make_unique<Ui::RippleAnimation>(
+			st::defaultRippleAnimation,
+			std::move(mask),
+			std::move(updateCallback));
+	}
+	_actionRipple->add(point);
+}
+
+void ArchivePeerRow::rightActionStopLastRipple() {
+	if (_actionRipple) {
+		_actionRipple->lastStop();
+	}
+}
+
 class ArchivePeersController final
 	: public PeerListController
 	, public base::has_weak_ptr {
@@ -237,6 +347,10 @@ public:
 	[[nodiscard]] Main::Session &session() const override;
 	void prepare() override;
 	void rowClicked(not_null<PeerListRow*> row) override;
+	void rowRightActionClicked(not_null<PeerListRow*> row) override;
+	base::unique_qptr<Ui::PopupMenu> rowContextMenu(
+		QWidget *parent,
+		not_null<PeerListRow*> row) override;
 	[[nodiscard]] bool trackSelectedList() override {
 		return false;
 	}
@@ -294,6 +408,15 @@ void ArchivePeersController::prepare() {
 		return;
 	}
 
+	delegate()->peerListSetAboveWidget(
+		object_ptr<Ui::PaddingWrap<Ui::FlatLabel>>(
+			nullptr,
+			object_ptr<Ui::FlatLabel>(
+				nullptr,
+				tr::ayu_ArchiveManageHint(),
+				st::boxDividerLabel),
+			st::boxRowPadding));
+
 	for (const auto &summary : _summaries) {
 		delegate()->peerListAppendRow(
 			std::make_unique<ArchivePeerRow>(&session(), summary));
@@ -311,6 +434,57 @@ void ArchivePeersController::rowClicked(not_null<PeerListRow*> row) {
 		_selectedIds.remove(row->id());
 	}
 	updateState();
+}
+
+void ArchivePeersController::rowRightActionClicked(
+		not_null<PeerListRow*> row) {
+	const auto dialogId = static_cast<ID>(row->id());
+	const auto it = _summaryByDialog.find(dialogId);
+	if (it == _summaryByDialog.end()) {
+		return;
+	}
+	OpenArchivedChatHistory(_controller, it->second);
+}
+
+base::unique_qptr<Ui::PopupMenu> ArchivePeersController::rowContextMenu(
+		QWidget *parent,
+		not_null<PeerListRow*> row) {
+	const auto dialogId = static_cast<ID>(row->id());
+	const auto it = _summaryByDialog.find(dialogId);
+	if (it == _summaryByDialog.end()) {
+		return nullptr;
+	}
+	const auto summary = it->second;
+	const auto rowId = row->id();
+	const auto controller = _controller;
+	const auto weak = base::make_weak(this);
+	auto menu = base::make_unique_q<Ui::PopupMenu>(
+		parent,
+		st::popupMenuExpandedSeparator);
+	menu->addAction(
+		tr::ayu_ArchiveViewLogs(tr::now),
+		[=] {
+			OpenArchivedChatHistory(controller, summary);
+		},
+		&st::menuIconShowInChat);
+	if (const auto peer = ResolvePeerForDialog(&controller->session(), dialogId)) {
+		menu->addAction(
+			tr::ayu_ArchiveOpenChat(tr::now),
+			[=] {
+				controller->hideLayer();
+				controller->showPeerHistory(peer);
+			},
+			&st::menuIconChats);
+	}
+	menu->addAction(
+		tr::ayu_ArchiveDeleteLogs(tr::now),
+		[=] {
+			if (weak) {
+				weak->deleteSelected({ rowId }, nullptr);
+			}
+		},
+		&st::menuIconDelete);
+	return menu;
 }
 
 bool ArchivePeersController::empty() const {

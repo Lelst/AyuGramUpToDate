@@ -10230,3 +10230,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "ayu_HistoryModeEdits" = "Edits";
 "ayu_HistoryDiffMode" = "Diff";
 "ayu_HistoryDefaultMode" = "Default";
+"ayu_ArchiveViewLogs" = "View Saved Logs";
+"ayu_ArchiveOpenChat" = "Open Chat";
+"ayu_ArchiveDeleteLogs" = "Delete Saved Logs";
+"ayu_ArchiveManageHint" = "Click a chat to select for deletion, or use the icon on the right (or right-click) to view saved logs.";

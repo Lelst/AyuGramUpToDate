@@ -1639,7 +1639,19 @@ HistoryItem *buildArchivedHistoryItem(
 		? QString::fromStdString(message.postAuthor)
 		: from
 		? QString()
-		: u"unknown user: %1"_q.arg(message.fromId);
+		: [&] {
+			auto title = AyuArchive::getPeerTitle(
+				message.userId,
+				message.fromId);
+			if (title.isEmpty() && message.fromId > 0) {
+				title = AyuArchive::getPeerTitle(
+					message.userId,
+					-message.fromId);
+			}
+			return !title.isEmpty()
+				? title
+				: u"unknown user: %1"_q.arg(message.fromId);
+		}();
 	if (meta.isViewOnce) {
 		AppendTag(postAuthor, tr::ayu_ArchiveViewOnceTag(tr::now));
 	} else if (meta.ttlSeconds > 0) {

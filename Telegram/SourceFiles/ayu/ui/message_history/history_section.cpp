@@ -46,7 +46,8 @@ public:
 		QWidget *parent,
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer,
-		bool searchEnabled);
+		bool searchEnabled,
+		QString fallbackTitle = QString());
 
 	[[nodiscard]] rpl::producer<> searchCancelRequests() const;
 	[[nodiscard]] rpl::producer<QString> searchRequests() const;
@@ -78,6 +79,7 @@ private:
 
 	not_null<Window::SessionController*> _controller;
 	not_null<PeerData*> _peer;
+	QString _fallbackTitle;
 	rpl::variable<ChatMode> _chatMode = ChatMode::Deleted;
 	rpl::event_stream<ChatMode> _chatModeChanges;
 	object_ptr<Ui::InputField> _field;
@@ -111,7 +113,8 @@ object_ptr<Window::SectionWidget> SectionMemento::createWidget(
 		controller,
 		_peer,
 		_itemId,
-		_topicId);
+		_topicId,
+		_fallbackTitle);
 	result->setInternalState(geometry, this);
 	return result;
 }
@@ -120,10 +123,12 @@ FixedBar::FixedBar(
 	QWidget *parent,
 	not_null<Window::SessionController*> controller,
 	not_null<PeerData*> peer,
-	bool searchEnabled)
+	bool searchEnabled,
+	QString fallbackTitle)
 : RpWidget(parent)
 , _controller(controller)
 , _peer(peer)
+, _fallbackTitle(std::move(fallbackTitle))
 , _field(this, st::defaultMultiSelectSearchField, tr::lng_dlg_filter())
 , _backButton(this)
 , _search(this, st::topBarSearch)
@@ -197,7 +202,7 @@ FixedBar::FixedBar(
 	}
 
 	Info::Profile::NameValue(peer) | rpl::on_next([=](QString name) {
-		_backButton->setText(name);
+		_backButton->setText(!name.isEmpty() ? name : _fallbackTitle);
 	}, _backButton->lifetime());
 	_backButton->setWidget(Ui::CreateChild<Ui::UserpicButton>(
 		_backButton.get(),
@@ -428,14 +433,16 @@ Widget::Widget(
 	not_null<Window::SessionController*> controller,
 	not_null<PeerData*> peer,
 	FullMsgId itemId,
-	ID topicId)
+	ID topicId,
+	QString fallbackTitle)
 : Window::SectionWidget(parent, controller, rpl::single<PeerData*>(peer))
 , _scroll(this, st::historyScroll, false)
-, _fixedBar(this, controller, peer, !itemId)
+, _fixedBar(this, controller, peer, !itemId, fallbackTitle)
 , _fixedBarShadow(this)
 , _selectionBar(this, controller)
 , _itemId(itemId)
-, _topicId(topicId) {
+, _topicId(topicId)
+, _fallbackTitle(std::move(fallbackTitle)) {
 	_fixedBar->move(0, 0);
 	_fixedBar->resizeToWidth(width());
 	_fixedBar->searchCancelRequests(
@@ -458,7 +465,8 @@ Widget::Widget(
 			.section = HistoryView::TopBarWidget::Section::Pinned,
 		},
 		nullptr);
-	_selectionBar->setCustomTitle(peer->name());
+	_selectionBar->setCustomTitle(
+		!peer->name().isEmpty() ? peer->name() : _fallbackTitle);
 	_selectionBar->move(0, 0);
 	_selectionBar->hide();
 	_selectionBar->forwardSelectionRequest(
@@ -637,7 +645,8 @@ std::shared_ptr<Window::SectionMemento> Widget::createMemento() {
 	auto result = std::make_shared<SectionMemento>(
 		channel(),
 		_itemId,
-		_topicId);
+		_topicId,
+		_fallbackTitle);
 	saveState(result.get());
 	return result;
 }

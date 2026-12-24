@@ -47,7 +47,8 @@ public:
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer,
 		FullMsgId itemId,
-		ID topicId);
+		ID topicId,
+		QString fallbackTitle = QString());
 
 	not_null<PeerData*> channel() const;
 	Dialogs::RowDescriptor activeChat() const override;
@@ -93,6 +94,7 @@ private:
 	object_ptr<HistoryView::TopBarWidget> _selectionBar;
 	FullMsgId _itemId;
 	ID _topicId = 0;
+	QString _fallbackTitle;
 	Ui::Controls::SwipeBackResult _swipeBackData;
 
 };
@@ -101,10 +103,15 @@ class SectionMemento : public Window::SectionMemento {
 public:
 	using Element = HistoryView::Element;
 
-	SectionMemento(not_null<PeerData*> peer, FullMsgId itemId, ID topicId)
+	SectionMemento(
+		not_null<PeerData*> peer,
+		FullMsgId itemId,
+		ID topicId,
+		QString fallbackTitle = QString())
 	: _peer(peer)
 	, _itemId(itemId)
-	, _topicId(topicId) {
+	, _topicId(topicId)
+	, _fallbackTitle(std::move(fallbackTitle)) {
 	}
 
 	object_ptr<Window::SectionWidget> createWidget(
@@ -123,6 +130,10 @@ public:
 
 	ID getTopicId() const {
 		return _topicId;
+	}
+
+	const QString &getFallbackTitle() const {
+		return _fallbackTitle;
 	}
 
 	void setScrollTop(int scrollTop) {
@@ -194,6 +205,7 @@ private:
 	not_null<PeerData*> _peer;
 	FullMsgId _itemId;
 	ID _topicId = 0;
+	QString _fallbackTitle;
 	int _scrollTop = 0;
 	std::vector<OwnedItem> _items;
 	std::set<uint64> _messageIds;

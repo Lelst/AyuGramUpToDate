@@ -1992,6 +1992,9 @@ not_null<Data::Thread*> InnerWidget::replyThread() const {
 }
 
 bool InnerWidget::canReply() const {
+	if (_peer->isUser() && !_peer->asUser()->isLoaded()) {
+		return false;
+	}
 	return (!isShowingEdits() || editedItem()) && Data::CanSendTexts(replyThread());
 }
 
