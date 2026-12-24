@@ -9,6 +9,7 @@
 #include "ayu/data/entities.h"
 #include "data/data_msg_id.h"
 
+#include <string>
 #include <vector>
 
 class History;
@@ -17,9 +18,17 @@ class MTPDmessage;
 class PeerData;
 struct TextWithEntities;
 
+namespace AyuArchive {
+struct MediaMeta;
+} // namespace AyuArchive
+
 namespace Data {
 enum class LoadDirection : char;
 } // namespace Data
+
+namespace Main {
+class Session;
+} // namespace Main
 
 namespace AyuArchiveMedia {
 
@@ -28,6 +37,16 @@ void captureItemMedia(
 	uint64 generation,
 	not_null<HistoryItem*> item,
 	bool forceCloudDownload);
+
+[[nodiscard]] std::string extractMediaCacheJson(not_null<HistoryItem*> item);
+
+void captureFromCachedMeta(
+	ID recordId,
+	uint64 generation,
+	not_null<Main::Session*> session,
+	ID dialogId,
+	const AyuArchive::MediaMeta &meta,
+	const std::string &mediaCacheJson);
 
 void cancelForDialog(ID userId, ID dialogId);
 void cancelAll();
