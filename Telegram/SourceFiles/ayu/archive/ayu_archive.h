@@ -7,6 +7,7 @@
 #pragma once
 
 #include "ayu/data/entities.h"
+#include "data/data_msg_id.h"
 
 #include <QByteArray>
 #include <QString>
@@ -18,6 +19,10 @@
 class HistoryItem;
 class PeerData;
 struct HistoryMessageEdition;
+
+namespace Main {
+class Session;
+} // namespace Main
 
 namespace AyuArchive {
 
@@ -110,6 +115,29 @@ void shutdown();
 void archiveDeletedMessage(not_null<HistoryItem*> item);
 void archiveTtlMedia(not_null<HistoryItem*> item);
 void archiveEditedMessage(not_null<HistoryItem*> item);
+
+void cacheMessageSnapshot(not_null<HistoryItem*> item);
+void flushCachedSnapshots();
+
+void promoteCachedNonChannelMessages(
+	not_null<Main::Session*> session,
+	const std::vector<MsgId> &messageIds);
+void promoteCachedChannelMessages(
+	not_null<Main::Session*> session,
+	ID dialogId,
+	const std::vector<MsgId> &messageIds);
+void promoteCachedUpTill(
+	not_null<Main::Session*> session,
+	ID dialogId,
+	MsgId availableMinId);
+void promoteMissingCachedInRange(
+	not_null<Main::Session*> session,
+	ID dialogId,
+	ID minMsgId,
+	ID maxMsgId,
+	const std::vector<MsgId> &liveIds);
+
+[[nodiscard]] QString getPeerTitle(ID userId, ID dialogId);
 
 void updateMediaPaths(
 	ID recordId,

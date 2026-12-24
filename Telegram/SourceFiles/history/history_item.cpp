@@ -699,6 +699,9 @@ HistoryItem::HistoryItem(
 			AddComponents(HistoryMessageFactcheck::Bit());
 			Get<HistoryMessageFactcheck>()->data = check;
 		}
+		if (IsServerMsgId(id)) {
+			AyuArchive::cacheMessageSnapshot(this);
+		}
 	}
 
 	if (const auto rank = data.vfrom_rank()) {
@@ -3000,6 +3003,9 @@ void HistoryItem::applySentMessage(const MTPDmessage &data) {
 	_history->owner().notifyItemDataChange(this);
 	_history->owner().requestItemTextRefresh(this);
 	_history->owner().updateDependentMessages(this);
+	if (IsServerMsgId(id)) {
+		AyuArchive::cacheMessageSnapshot(this);
+	}
 }
 
 void HistoryItem::updateSentContent(const MTPDmessage &data) {
@@ -3043,6 +3049,9 @@ void HistoryItem::applySentMessage(
 		applyTTL(data.vdate().v + period->v);
 	} else {
 		applyTTL(0);
+	}
+	if (IsServerMsgId(id)) {
+		AyuArchive::cacheMessageSnapshot(this);
 	}
 }
 

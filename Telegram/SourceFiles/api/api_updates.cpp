@@ -2775,6 +2775,7 @@ void Updates::feedUpdate(const MTPUpdate &update) {
 		if (const auto channel = session().data().channelLoaded(d.vchannel_id())) {
 			channel->setAvailableMinId(d.vavailable_min_id().v);
 			if (const auto history = session().data().historyLoaded(channel)) {
+				history->archiveUpTill(d.vavailable_min_id().v);
 				history->clearUpTill(d.vavailable_min_id().v);
 			}
 		}

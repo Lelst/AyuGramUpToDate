@@ -2083,6 +2083,12 @@ void injectArchivedMessagesIntoSlice(
 	const auto maxId = (effectiveRange.till == ServerMaxMsgId)
 		? ID(0)
 		: ID(effectiveRange.till.bare);
+	AyuArchive::promoteMissingCachedInRange(
+		&history->session(),
+		dialogId,
+		minId,
+		maxId,
+		messageIds);
 	const auto archived = AyuArchive::getDeletedMessagesInRange(
 		userId,
 		dialogId,

@@ -127,6 +127,7 @@ public:
 		ClearHistory,
 	};
 	void clear(ClearType type, bool markEmpty = false);
+	void archiveUpTill(MsgId availableMinId);
 	void clearUpTill(MsgId availableMinId);
 
 	void applyGroupAdminChanges(const base::flat_set<UserId> &changes);

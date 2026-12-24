@@ -86,9 +86,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QPainter>
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/archive/ayu_archive_media.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_state.h"
+#include "ayu/utils/telegram_helpers.h"
 
 namespace {
 
@@ -4592,6 +4594,28 @@ void History::clear(ClearType type, bool markEmpty) {
 
 	owner().notifyHistoryChangeDelayed(this);
 	owner().sendHistoryChangeNotifications();
+}
+
+void History::archiveUpTill(MsgId availableMinId) {
+	if (!AyuSettings::getInstance().saveDeletedMessages()
+		|| availableMinId <= 0) {
+		return;
+	}
+	auto toArchive = std::vector<not_null<HistoryItem*>>();
+	for (const auto &item : _items) {
+		if (item->isRegular()
+			&& !item->isDeleted()
+			&& item->id < availableMinId) {
+			toArchive.push_back(item.get());
+		}
+	}
+	for (const auto &item : toArchive) {
+		AyuArchive::archiveDeletedMessage(item);
+	}
+	AyuArchive::promoteCachedUpTill(
+		&session(),
+		getDialogIdFromPeer(peer),
+		availableMinId);
 }
 
 void History::clearUpTill(MsgId availableMinId) {
