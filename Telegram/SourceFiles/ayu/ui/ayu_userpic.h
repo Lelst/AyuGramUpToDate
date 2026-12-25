@@ -32,6 +32,10 @@ void PaintShape(QPainter &p, const QRectF &rect);
 
 void ApplyFrameRounding(
 	::Media::Streaming::FrameRequest &request,
+	QImage &ellipseCache,
+	QSize size);
+void ApplyFrameRounding(
+	::Media::Streaming::FrameRequest &request,
 	std::array<QImage, 4> &cornersCache,
 	QImage &ellipseCache,
 	QSize size);
