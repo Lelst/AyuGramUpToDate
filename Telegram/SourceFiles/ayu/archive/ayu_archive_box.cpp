@@ -460,7 +460,7 @@ base::unique_qptr<Ui::PopupMenu> ArchivePeersController::rowContextMenu(
 	const auto weak = base::make_weak(this);
 	auto menu = base::make_unique_q<Ui::PopupMenu>(
 		parent,
-		st::popupMenuExpandedSeparator);
+		st::popupMenuWithIcons);
 	menu->addAction(
 		tr::ayu_ArchiveViewLogs(tr::now),
 		[=] {
