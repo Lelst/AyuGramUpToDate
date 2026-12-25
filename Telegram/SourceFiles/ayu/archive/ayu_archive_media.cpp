@@ -410,6 +410,43 @@ void SavePhotoFallbackThumbsFromCache(
 	}
 }
 
+void FinalizeTempFile(
+		ID recordId,
+		uint64 generation,
+		const QString &tempPath,
+		const QString &relPath) {
+	if (generation != AyuArchive::generation()) {
+		RemoveTempFile(tempPath);
+		CleanupCapture(recordId);
+		return;
+	}
+	const auto absTarget = AyuArchive::absolutePath(relPath);
+	crl::async([=] {
+		auto savedSize = int64(0);
+		if (generation != AyuArchive::generation()) {
+			RemoveTempFile(tempPath);
+		} else {
+			const auto dir = QFileInfo(absTarget).absolutePath();
+			QDir().mkpath(dir);
+			QFile::remove(absTarget);
+			if (QFile::rename(tempPath, absTarget)) {
+				savedSize = QFileInfo(absTarget).size();
+				AyuArchive::updateMediaPaths(
+					recordId,
+					generation,
+					relPath,
+					savedSize,
+					QString());
+			} else {
+				RemoveTempFile(tempPath);
+			}
+		}
+		crl::on_main([=] {
+			CleanupCapture(recordId);
+		});
+	});
+}
+
 void CapturePhoto(
 		ID recordId,
 		uint64 generation,
@@ -605,43 +642,6 @@ void CapturePhoto(
 	} else {
 		startCloudLoad();
 	}
-}
-
-void FinalizeTempFile(
-		ID recordId,
-		uint64 generation,
-		const QString &tempPath,
-		const QString &relPath) {
-	if (generation != AyuArchive::generation()) {
-		RemoveTempFile(tempPath);
-		CleanupCapture(recordId);
-		return;
-	}
-	const auto absTarget = AyuArchive::absolutePath(relPath);
-	crl::async([=] {
-		auto savedSize = int64(0);
-		if (generation != AyuArchive::generation()) {
-			RemoveTempFile(tempPath);
-		} else {
-			const auto dir = QFileInfo(absTarget).absolutePath();
-			QDir().mkpath(dir);
-			QFile::remove(absTarget);
-			if (QFile::rename(tempPath, absTarget)) {
-				savedSize = QFileInfo(absTarget).size();
-				AyuArchive::updateMediaPaths(
-					recordId,
-					generation,
-					relPath,
-					savedSize,
-					QString());
-			} else {
-				RemoveTempFile(tempPath);
-			}
-		}
-		crl::on_main([=] {
-			CleanupCapture(recordId);
-		});
-	});
 }
 
 void CaptureDocumentThumbnail(
