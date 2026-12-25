@@ -204,10 +204,17 @@ FixedBar::FixedBar(
 	Info::Profile::NameValue(peer) | rpl::on_next([=](QString name) {
 		_backButton->setText(!name.isEmpty() ? name : _fallbackTitle);
 	}, _backButton->lifetime());
-	_backButton->setWidget(Ui::CreateChild<Ui::UserpicButton>(
+	const auto userpic = Ui::CreateChild<Ui::UserpicButton>(
 		_backButton.get(),
 		peer,
-		st::topBarInfoButton));
+		st::topBarInfoButton);
+	userpic->setPointerCursor(true);
+	const auto controller = _controller;
+	const auto targetPeer = _peer;
+	userpic->setClickedCallback([controller, targetPeer] {
+		controller->showPeerHistory(targetPeer);
+	});
+	_backButton->setWidget(userpic);
 }
 
 void FixedBar::goBack() {
