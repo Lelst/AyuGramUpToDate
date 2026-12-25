@@ -132,9 +132,14 @@ void promoteCachedUpTill(
 	MsgId availableMinId);
 void promoteMissingCachedInRange(
 	not_null<Main::Session*> session,
+	PeerId peerId,
 	ID dialogId,
 	ID minMsgId,
 	ID maxMsgId,
+	const std::vector<MsgId> &liveIds);
+void removeFalseDeletedForLiveIds(
+	ID userId,
+	ID dialogId,
 	const std::vector<MsgId> &liveIds);
 
 [[nodiscard]] QString getPeerTitle(ID userId, ID dialogId);

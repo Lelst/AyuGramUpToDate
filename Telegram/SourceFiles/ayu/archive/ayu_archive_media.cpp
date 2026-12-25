@@ -1964,16 +1964,21 @@ HistoryItem *buildArchivedHistoryItem(
 		const AyuMessageBase &record) {
 	const auto msgId = MsgId(record.messageId);
 	auto item = history->owner().message(history->peer->id, msgId);
-	if (!item) {
-		item = BuildInlineDeletedItem(history, record);
+	if (item) {
+		if (!item->isDeleted()) {
+			return nullptr;
+		}
+		if (record.entityCreateDate > 0) {
+			item->setDeletedAt(TimeId(record.entityCreateDate));
+		}
+		return item;
 	}
+	item = BuildInlineDeletedItem(history, record);
 	if (!item) {
 		return nullptr;
 	}
-	if (!item->isDeleted()) {
-		item->setDeleted();
-		item->markDeletedAnimated();
-	}
+	item->setDeleted();
+	item->markDeletedAnimated();
 	if (record.entityCreateDate > 0) {
 		item->setDeletedAt(TimeId(record.entityCreateDate));
 	}
@@ -1991,6 +1996,22 @@ void injectArchivedMessagesIntoInitialSlice(
 	const auto userId = ID(
 		history->session().userId().bare & PeerId::kChatTypeMask);
 	const auto dialogId = getDialogIdFromPeer(history->peer);
+
+	auto liveIdsToHeal = std::vector<MsgId>();
+	liveIdsToHeal.reserve(messageIds.size());
+	for (const auto msgId : messageIds) {
+		if (const auto live = history->owner().message(history->peer->id, msgId);
+			live && live->isRegular() && !live->isDeleted()) {
+			liveIdsToHeal.push_back(msgId);
+		}
+	}
+	if (!liveIdsToHeal.empty()) {
+		AyuArchive::removeFalseDeletedForLiveIds(
+			userId,
+			dialogId,
+			liveIdsToHeal);
+	}
+
 	const auto minId = ID(std::max<int64>(1, int64(range.from.bare)));
 	const auto maxId = (range.till == ServerMaxMsgId)
 		? ID(0)
@@ -2087,25 +2108,102 @@ void injectArchivedMessagesIntoSlice(
 			}
 		}
 	}
+	// Before(messageId) queries strictly < messageId; After(messageId) queries
+	// strictly > messageId. Never re-query or promote the unqueried pivot ID.
+	if (direction == Data::LoadDirection::Before && messageId > 0) {
+		if (messageId.bare <= 1) {
+			effectiveRange = MsgRange{ MsgId(1), MsgId(0) };
+		} else {
+			effectiveRange.till = std::min(
+				effectiveRange.till,
+				MsgId(messageId.bare - 1));
+		}
+	} else if (direction == Data::LoadDirection::After && messageId > 0) {
+		if (messageId >= ServerMaxMsgId) {
+			effectiveRange = MsgRange{ MsgId(1), MsgId(0) };
+		} else {
+			effectiveRange.from = std::max(
+				effectiveRange.from,
+				MsgId(messageId.bare + 1));
+		}
+	}
 
 	const auto userId = ID(
 		history->session().userId().bare & PeerId::kChatTypeMask);
 	const auto dialogId = getDialogIdFromPeer(history->peer);
-	const auto minId = ID(std::max<int64>(1, int64(effectiveRange.from.bare)));
-	const auto maxId = (effectiveRange.till == ServerMaxMsgId)
-		? ID(0)
-		: ID(effectiveRange.till.bare);
-	AyuArchive::promoteMissingCachedInRange(
-		&history->session(),
-		dialogId,
-		minId,
-		maxId,
-		messageIds);
-	const auto archived = AyuArchive::getDeletedMessagesInRange(
-		userId,
-		dialogId,
-		minId,
-		maxId);
+
+	auto liveIdsToHeal = messageIds;
+	if (const auto last = history->lastServerMessage();
+		last
+		&& last->isRegular()
+		&& !last->isDeleted()
+		&& IsServerMsgId(last->id)) {
+		liveIdsToHeal.push_back(last->id);
+	}
+	if (!liveIdsToHeal.empty()) {
+		AyuArchive::removeFalseDeletedForLiveIds(
+			userId,
+			dialogId,
+			liveIdsToHeal);
+	}
+
+	auto promoteRange = std::optional<MsgRange>();
+	if (!inexact) {
+		if (allReturned || messageIds.empty()) {
+			if (direction == Data::LoadDirection::Before) {
+				if (messageId == 0) {
+					promoteRange = MsgRange{ MsgId(1), ServerMaxMsgId };
+				} else if (messageId.bare > 1) {
+					promoteRange = MsgRange{
+						MsgId(1),
+						MsgId(messageId.bare - 1),
+					};
+				}
+			} else if (direction == Data::LoadDirection::After) {
+				if (messageId == 0) {
+					promoteRange = MsgRange{ MsgId(1), ServerMaxMsgId };
+				} else if (messageId < ServerMaxMsgId) {
+					promoteRange = MsgRange{
+						MsgId(messageId.bare + 1),
+						ServerMaxMsgId,
+					};
+				}
+			} else if (allReturned || fullCount == 0) {
+				promoteRange = MsgRange{ MsgId(1), ServerMaxMsgId };
+			}
+		} else {
+			const auto [minIt, maxIt] = std::minmax_element(
+				messageIds.begin(),
+				messageIds.end());
+			if (*minIt < *maxIt) {
+				promoteRange = MsgRange{ *minIt, *maxIt };
+			}
+		}
+	}
+	if (promoteRange && promoteRange->from <= promoteRange->till) {
+		const auto promoteMinId = ID(
+			std::max<int64>(1, int64(promoteRange->from.bare)));
+		const auto promoteMaxId = (promoteRange->till == ServerMaxMsgId)
+			? ID(0)
+			: ID(promoteRange->till.bare);
+		AyuArchive::promoteMissingCachedInRange(
+			&history->session(),
+			history->peer->id,
+			dialogId,
+			promoteMinId,
+			promoteMaxId,
+			messageIds);
+	}
+
+	const auto archived = (effectiveRange.from <= effectiveRange.till)
+		? AyuArchive::getDeletedMessagesInRange(
+			userId,
+			dialogId,
+			ID(std::max<int64>(1, int64(effectiveRange.from.bare))),
+			(effectiveRange.till == ServerMaxMsgId)
+				? ID(0)
+				: ID(effectiveRange.till.bare))
+		: std::vector<AyuMessageBase>();
 
 	auto injected = 0;
 	if (!archived.empty()) {

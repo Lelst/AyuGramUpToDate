@@ -1141,6 +1141,21 @@ void archiveDeletedMessage(not_null<HistoryItem*> item) {
 			recordId = InsertRowLocked(db, kind, item, meta);
 			needCapture = (recordId > 0) && (meta.kind != MediaKind::None);
 		}
+		std::erase_if(gPendingSnapshots, [&](const CachedSnapshot &s) {
+			return (s.userId == userId)
+				&& (s.dialogId == dialogId)
+				&& (s.messageId == msgId);
+		});
+		Statement delCached(
+			db,
+			"DELETE FROM cached_messages "
+			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3;");
+		if (delCached.valid()) {
+			sqlite3_bind_int64(delCached.get(), 1, userId);
+			sqlite3_bind_int64(delCached.get(), 2, dialogId);
+			sqlite3_bind_int(delCached.get(), 3, msgId);
+			sqlite3_step(delCached.get());
+		}
 	}
 
 	if (needCapture && recordId > 0) {
@@ -1690,6 +1705,7 @@ void promoteCachedUpTill(
 
 void promoteMissingCachedInRange(
 		not_null<Main::Session*> session,
+		PeerId peerId,
 		ID dialogId,
 		ID minMsgId,
 		ID maxMsgId,
@@ -1704,7 +1720,7 @@ void promoteMissingCachedInRange(
 	}
 
 	const auto userId = SessionUserId(session);
-	auto missingIds = std::vector<MsgId>();
+	auto candidateIds = std::vector<MsgId>();
 	{
 		std::lock_guard lock(gArchiveMutex);
 		const auto db = EnsureDatabaseLocked(!gPendingSnapshots.empty());
@@ -1727,12 +1743,103 @@ void promoteMissingCachedInRange(
 		while (sqlite3_step(sel.get()) == SQLITE_ROW) {
 			const auto msgId = sqlite3_column_int(sel.get(), 0);
 			if (!liveSet.contains(msgId)) {
-				missingIds.push_back(MsgId(msgId));
+				candidateIds.push_back(MsgId(msgId));
 			}
 		}
 	}
+
+	auto missingIds = std::vector<MsgId>();
+	missingIds.reserve(candidateIds.size());
+	for (const auto msgId : candidateIds) {
+		if (peerId) {
+			if (const auto live = session->data().message(peerId, msgId);
+				live && !live->isDeleted()) {
+				continue;
+			}
+		}
+		missingIds.push_back(msgId);
+	}
 	if (!missingIds.empty()) {
 		promoteCachedChannelMessages(session, dialogId, missingIds);
+	}
+}
+
+void removeFalseDeletedForLiveIds(
+		ID userId,
+		ID dialogId,
+		const std::vector<MsgId> &liveIds) {
+	if (liveIds.empty()) {
+		return;
+	}
+	auto removedCount = 0;
+	{
+		std::lock_guard lock(gArchiveMutex);
+		const auto db = EnsureDatabaseLocked(false);
+		if (!db) {
+			return;
+		}
+		{
+			Statement hasAny(
+				db,
+				"SELECT 1 FROM archived_messages "
+				"WHERE user_id = ?1 AND dialog_id = ?2 AND kind = 0 LIMIT 1;");
+			if (!hasAny.valid()) {
+				return;
+			}
+			sqlite3_bind_int64(hasAny.get(), 1, userId);
+			sqlite3_bind_int64(hasAny.get(), 2, dialogId);
+			if (sqlite3_step(hasAny.get()) != SQLITE_ROW) {
+				return;
+			}
+		}
+
+		auto paths = std::vector<QString>();
+		const auto inTx = ExecSql(db, "BEGIN IMMEDIATE;");
+		Statement sel(
+			db,
+			"SELECT media_path, thumb_path FROM archived_messages "
+			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
+			"AND kind = 0;");
+		Statement del(
+			db,
+			"DELETE FROM archived_messages "
+			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
+			"AND kind = 0;");
+		if (sel.valid() && del.valid()) {
+			for (const auto msgId : liveIds) {
+				if (!IsServerMsgId(msgId)) {
+					continue;
+				}
+				sqlite3_reset(sel.get());
+				sqlite3_clear_bindings(sel.get());
+				sqlite3_bind_int64(sel.get(), 1, userId);
+				sqlite3_bind_int64(sel.get(), 2, dialogId);
+				sqlite3_bind_int64(sel.get(), 3, msgId.bare);
+				while (sqlite3_step(sel.get()) == SQLITE_ROW) {
+					paths.push_back(ReadQString(sel.get(), 0));
+					paths.push_back(ReadQString(sel.get(), 1));
+				}
+
+				sqlite3_reset(del.get());
+				sqlite3_clear_bindings(del.get());
+				sqlite3_bind_int64(del.get(), 1, userId);
+				sqlite3_bind_int64(del.get(), 2, dialogId);
+				sqlite3_bind_int64(del.get(), 3, msgId.bare);
+				if (sqlite3_step(del.get()) == SQLITE_DONE) {
+					removedCount += sqlite3_changes(db);
+				}
+			}
+		}
+		if (inTx) {
+			(void)ExecSql(db, "COMMIT;");
+		}
+		if (removedCount > 0) {
+			RemoveUnreferencedFilesLocked(db, paths);
+			PruneEmptyPeerLocked(db, userId, dialogId);
+		}
+	}
+	if (removedCount > 0) {
+		NotifyChanges();
 	}
 }
 
