@@ -194,6 +194,7 @@ void updateMediaPaths(
 	int totalLimit,
 	const std::string &searchQuery = std::string());
 
+[[nodiscard]] bool mayHaveDeletedMessages(ID userId, ID dialogId);
 [[nodiscard]] bool hasDeletedMessages(ID userId, ID dialogId, ID topicId);
 [[nodiscard]] bool hasRevisions(ID userId, ID dialogId, ID messageId);
 

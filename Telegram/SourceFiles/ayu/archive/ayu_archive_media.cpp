@@ -1996,6 +1996,9 @@ void injectArchivedMessagesIntoInitialSlice(
 	const auto userId = ID(
 		history->session().userId().bare & PeerId::kChatTypeMask);
 	const auto dialogId = getDialogIdFromPeer(history->peer);
+	if (!AyuArchive::mayHaveDeletedMessages(userId, dialogId)) {
+		return;
+	}
 
 	auto liveIdsToHeal = std::vector<MsgId>();
 	liveIdsToHeal.reserve(messageIds.size());
