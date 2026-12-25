@@ -167,23 +167,34 @@ FixedBar::FixedBar(
 				? ChatMode::Edits
 				: ChatMode::Deleted);
 		});
-		_modeToggle->setWidthChangedCallback([=] {
+		_modeToggle->widthValue(
+		) | rpl::on_next([=](int) {
 			if (width() > 0) {
 				resizeToWidth(width());
 			}
-		});
+		}, lifetime());
 	}
 	_diffToggle->setFullRadius(true);
 	_diffToggle->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
 	_diffToggle->setClickedCallback([=] {
 		auto &settings = AyuSettings::getInstance();
 		settings.setShowEditHistoryDiff(!settings.showEditHistoryDiff());
-	});
-	_diffToggle->setWidthChangedCallback([=] {
 		if (width() > 0) {
 			resizeToWidth(width());
 		}
 	});
+	_diffToggle->widthValue(
+	) | rpl::on_next([=](int) {
+		if (width() > 0) {
+			resizeToWidth(width());
+		}
+	}, lifetime());
+	AyuSettings::getInstance().showEditHistoryDiffChanges(
+	) | rpl::on_next([=] {
+		if (width() > 0) {
+			resizeToWidth(width());
+		}
+	}, lifetime());
 	updateTogglesVisibility();
 	_field->hide();
 	_field->cancelled() | rpl::on_next([=] {
@@ -413,6 +424,9 @@ void FixedBar::setAnimatingMode(bool enabled) {
 				_search->hide();
 			}
 			updateTogglesVisibility();
+			if (width() > 0) {
+				resizeToWidth(width());
+			}
 		}
 		show();
 	}
