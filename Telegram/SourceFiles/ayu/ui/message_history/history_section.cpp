@@ -209,10 +209,8 @@ FixedBar::FixedBar(
 		peer,
 		st::topBarInfoButton);
 	userpic->setPointerCursor(true);
-	const auto controller = _controller;
-	const auto targetPeer = _peer;
-	userpic->setClickedCallback([controller, targetPeer] {
-		controller->showPeerHistory(targetPeer);
+	userpic->setClickedCallback([controller, peer] {
+		controller->showPeerHistory(peer);
 	});
 	_backButton->setWidget(userpic);
 }
