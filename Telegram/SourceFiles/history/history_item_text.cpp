@@ -131,6 +131,9 @@ HistorySelectedTextParts AppendExtraCopyText(
 }
 
 TextForMimeData ShownSummaryText(not_null<HistoryItem*> item) {
+	if (!item->computeUnavailableReason().isEmpty()) {
+		return TextForMimeData();
+	}
 	const auto &summary = item->summaryEntry();
 	return (!summary.result.empty() && summary.shown)
 		? TextForMimeData::WithExpandedLinks(summary.result)
