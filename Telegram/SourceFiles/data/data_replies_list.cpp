@@ -25,8 +25,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/notifications_manager.h"
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/archive/ayu_archive_media.h"
 #include "ayu/ayu_settings.h"
+#include "ayu/utils/telegram_helpers.h"
 
 
 namespace Data {
@@ -588,7 +590,7 @@ void RepliesList::loadAround(MsgId id) {
 			}
 			_skippedBefore = std::nullopt;
 			_list.clear();
-			if (processMessagesIsEmpty(result)) {
+			if (processMessagesIsEmpty(result, LoadDirection::Around, id)) {
 				_fullCount = _skippedBefore = _skippedAfter = 0;
 			} else if (id) {
 				Assert(!_list.empty());
@@ -641,7 +643,10 @@ void RepliesList::loadBefore() {
 				return;
 			} else if (_list.back() != last) {
 				loadBefore();
-			} else if (processMessagesIsEmpty(result)) {
+			} else if (processMessagesIsEmpty(
+					result,
+					LoadDirection::Before,
+					last)) {
 				_skippedBefore = 0;
 				if (_skippedAfter == 0) {
 					_fullCount = _list.size();
@@ -685,7 +690,10 @@ void RepliesList::loadAfter() {
 				return;
 			} else if (_list.front() != first) {
 				loadAfter();
-			} else if (processMessagesIsEmpty(result)) {
+			} else if (processMessagesIsEmpty(
+					result,
+					LoadDirection::After,
+					first)) {
 				_skippedAfter = 0;
 				if (_skippedBefore == 0) {
 					_fullCount = _list.size();
@@ -703,7 +711,10 @@ void RepliesList::loadAfter() {
 		send);
 }
 
-bool RepliesList::processMessagesIsEmpty(const MTPmessages_Messages &result) {
+bool RepliesList::processMessagesIsEmpty(
+		const MTPmessages_Messages &result,
+		LoadDirection direction,
+		MsgId aroundId) {
 	const auto guard = gsl::finally([&] { _listChanges.fire({}); });
 
 	auto &owner = _history->owner();
@@ -743,7 +754,7 @@ bool RepliesList::processMessagesIsEmpty(const MTPmessages_Messages &result) {
 	const auto injectTopic = (_rootId != 0);
 	if (list.isEmpty()) {
 		if (injectTopic) {
-			if (_list.empty()) {
+			if (direction == LoadDirection::Around) {
 				AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
 					_history,
 					_list,
@@ -756,8 +767,8 @@ bool RepliesList::processMessagesIsEmpty(const MTPmessages_Messages &result) {
 					_fullCount = int(_list.size());
 					return false;
 				}
-			} else if (_skippedBefore != 0 && _beforeId == 0) {
-				if (_list.back().bare > 1) {
+			} else if (direction == LoadDirection::Before) {
+				if (!_list.empty() && _list.back().bare > 1) {
 					AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
 						_history,
 						_list,
@@ -765,13 +776,15 @@ bool RepliesList::processMessagesIsEmpty(const MTPmessages_Messages &result) {
 						ID(_list.back().bare - 1),
 						_rootId.bare);
 				}
-			} else if (_skippedAfter != 0 && _afterId == 0) {
-				AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
-					_history,
-					_list,
-					ID(_list.front().bare + 1),
-					0,
-					_rootId.bare);
+			} else if (direction == LoadDirection::After) {
+				if (!_list.empty()) {
+					AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+						_history,
+						_list,
+						ID(_list.front().bare + 1),
+						0,
+						_rootId.bare);
+				}
 			}
 		}
 		return true;
@@ -786,9 +799,16 @@ bool RepliesList::processMessagesIsEmpty(const MTPmessages_Messages &result) {
 	if (toFront) {
 		refreshed.reserve(_list.size() + list.size());
 	}
+	auto liveIdsToHeal = std::vector<MsgId>();
+	liveIdsToHeal.reserve(list.size());
 	auto skipped = 0;
 	for (const auto &message : list) {
 		if (const auto item = owner.addNewMessage(message, localFlags, type)) {
+			if (item->isRegular()
+				&& !item->isDeleted()
+				&& IsServerMsgId(item->id)) {
+				liveIdsToHeal.push_back(item->id);
+			}
 			if (item->inThread(_rootId)) {
 				if (toFront && item->id > _list.front()) {
 					refreshed.push_back(item->id);
@@ -807,35 +827,111 @@ bool RepliesList::processMessagesIsEmpty(const MTPmessages_Messages &result) {
 		_list = std::move(refreshed);
 	}
 
-	auto injected = 0;
-	if (injectTopic) {
-		const auto allReturned = (result.type() == mtpc_messages_messages);
+	const auto saveDeleted = AyuSettings::getInstance().saveDeletedMessages();
+	const auto userId = ID(
+		_history->session().userId().bare & PeerId::kChatTypeMask);
+	const auto dialogId = getDialogIdFromPeer(_history->peer);
+	if (saveDeleted
+		&& !liveIdsToHeal.empty()
+		&& AyuArchive::mayHaveDeletedMessages(userId, dialogId)) {
+		AyuArchive::removeFalseDeletedForLiveIds(
+			userId,
+			dialogId,
+			liveIdsToHeal);
+	}
+
+	const auto allReturned = (result.type() == mtpc_messages_messages);
+	auto archiveMinId = ID(0);
+	auto archiveMaxId = ID(0);
+	auto totalArchived = 0;
+	if (injectTopic && saveDeleted) {
 		const auto minLive = IdFromMessage(list.back()).bare;
 		const auto maxLive = IdFromMessage(list.front()).bare;
-		const auto minId = (allReturned
-			|| (!toFront && list.size() < kMessagesPerPage))
-			? ID(1)
-			: ID(minLive);
-		const auto maxId = (allReturned
-			|| _skippedAfter == 0
-			|| (toFront && list.size() < kMessagesPerPage))
-			? ID(0)
-			: ID(maxLive);
-		injected = AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+		archiveMinId = ID(minLive);
+		archiveMaxId = ID(maxLive);
+		if (allReturned) {
+			archiveMinId = 1;
+			archiveMaxId = 0;
+		} else if (direction == LoadDirection::Before) {
+			if (list.size() < kMessagesPerPage) {
+				archiveMinId = 1;
+			}
+			if (aroundId.bare > 1) {
+				archiveMaxId = std::max(archiveMaxId, ID(aroundId.bare - 1));
+			}
+		} else if (direction == LoadDirection::After) {
+			if (aroundId > 0) {
+				archiveMinId = std::min(archiveMinId, ID(aroundId.bare + 1));
+			}
+			if (_skippedAfter == 0 || list.size() < kMessagesPerPage) {
+				archiveMaxId = 0;
+			}
+		} else if (!aroundId) {
+			if (list.size() < kMessagesPerPage) {
+				archiveMinId = 1;
+			}
+			archiveMaxId = 0;
+		} else {
+			const auto newerHalf = kMessagesPerPage / 2;
+			const auto olderHalf = kMessagesPerPage - newerHalf;
+			auto newerCount = 0;
+			auto olderCount = 0;
+			for (const auto &message : list) {
+				if (IdFromMessage(message) >= aroundId) {
+					++newerCount;
+				} else {
+					++olderCount;
+				}
+			}
+			if (olderCount < olderHalf) {
+				archiveMinId = 1;
+			}
+			if (_skippedAfter == 0 || newerCount < newerHalf) {
+				archiveMaxId = 0;
+			}
+		}
+		AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
 			_history,
 			_list,
-			minId,
-			maxId,
+			archiveMinId,
+			archiveMaxId,
 			_rootId.bare);
 	}
 
-	_fullCount = ReconcileSkippedCounts(
-		_skippedBefore,
-		_skippedAfter,
-		toFront,
-		wasSize,
-		int(_list.size()),
-		fullCount - skipped + injected);
+	const auto allLoadedAround = injectTopic
+		&& saveDeleted
+		&& (direction == LoadDirection::Around)
+		&& (allReturned
+			|| (aroundId > 0 && archiveMinId == 1 && archiveMaxId == 0));
+	if (allLoadedAround) {
+		_skippedBefore = 0;
+		_skippedAfter = 0;
+		_fullCount = int(_list.size());
+	} else {
+		if (injectTopic && saveDeleted) {
+			if ((direction == LoadDirection::Around) && (aroundId > 0)) {
+				if (archiveMinId == 1) {
+					_skippedBefore = 0;
+				}
+				if (archiveMaxId == 0) {
+					_skippedAfter = 0;
+				}
+			}
+			if (AyuArchive::mayHaveDeletedMessages(userId, dialogId)) {
+				totalArchived = AyuArchive::countDeletedMessages(
+					userId,
+					dialogId,
+					_rootId.bare);
+			}
+		}
+		_fullCount = ReconcileSkippedCounts(
+			_skippedBefore,
+			_skippedAfter,
+			toFront,
+			wasSize,
+			int(_list.size()),
+			fullCount - skipped + totalArchived);
+	}
 
 	checkReadTillEnd();
 
@@ -850,7 +946,8 @@ bool RepliesList::processMessagesIsEmpty(const MTPmessages_Messages &result) {
 	}
 
 	Ensures(list.size() >= skipped);
-	return (list.size() == skipped);
+	return (list.size() == skipped)
+		&& (direction != LoadDirection::Around || _list.empty());
 }
 
 void RepliesList::setInboxReadTill(

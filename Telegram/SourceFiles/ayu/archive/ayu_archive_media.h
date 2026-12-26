@@ -79,7 +79,8 @@ int injectArchivedMessagesIntoDescendingList(
 	std::vector<MsgId> &list,
 	ID minMsgId,
 	ID maxMsgId,
-	ID topicId = 0);
+	ID topicId = 0,
+	ID sublistPeerId = 0);
 
 [[nodiscard]] bool hasRestorableExpiredMedia(not_null<HistoryItem*> item);
 void restoreExpiredMedia(

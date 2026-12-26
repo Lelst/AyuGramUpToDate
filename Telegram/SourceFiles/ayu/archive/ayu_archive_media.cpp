@@ -2577,7 +2577,8 @@ int injectArchivedMessagesIntoDescendingList(
 		std::vector<MsgId> &list,
 		ID minMsgId,
 		ID maxMsgId,
-		ID topicId) {
+		ID topicId,
+		ID sublistPeerId) {
 	if (!AyuSettings::getInstance().saveDeletedMessages()) {
 		return 0;
 	}
@@ -2590,7 +2591,8 @@ int injectArchivedMessagesIntoDescendingList(
 		dialogId,
 		minId,
 		maxMsgId,
-		topicId);
+		topicId,
+		sublistPeerId);
 	if (archived.empty()) {
 		return 0;
 	}
