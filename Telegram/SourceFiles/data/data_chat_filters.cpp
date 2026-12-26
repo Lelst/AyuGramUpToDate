@@ -738,6 +738,8 @@ void ChatFilters::moveAllToFront() {
 		return;
 	} else if (i != end(_list)) {
 		_list.erase(i);
+	} else if (AyuSettings::getInstance().hideAllChatsFolder()) {
+		return;
 	}
 	_list.insert(begin(_list), ChatFilter());
 }

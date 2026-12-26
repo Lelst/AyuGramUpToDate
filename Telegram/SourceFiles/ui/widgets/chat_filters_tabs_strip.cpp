@@ -396,8 +396,9 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 		if ((list.size() <= 1 && !slider->width()) || state->ignoreRefresh) {
 			return;
 		}
+		const auto hideAll = AyuSettings::getInstance().hideAllChatsFolder();
 		const auto reorderAll = session->user()->isPremium();
-		if (!reorderAll) {
+		if (!reorderAll && !hideAll) {
 			session->data().chatsFilters().moveAllToFront();
 		}
 		const auto context = Core::TextContext({ .session = session });
@@ -463,7 +464,7 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 			: premiumFrom);
 		if (state->reorder) {
 			state->reorder->clearPinnedIntervals();
-			if (!reorderAll) {
+			if (!reorderAll && !hideAll && !list.empty() && !list.front().id()) {
 				state->reorder->addPinnedInterval(0, 1);
 			}
 			state->reorder->addPinnedInterval(
