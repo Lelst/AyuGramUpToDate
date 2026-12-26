@@ -172,5 +172,8 @@ ayuHistoryTopBarPill: RoundButton(defaultLightButton) {
 	}
 }
 
+ayuHistoryTopBarPillSkip: 6px;
+ayuHistoryTopBarPillRight: 12px;
+
 ayuArchiveRowActionSize: 32px;
 ayuArchiveRowActionRight: 10px;

@@ -97,6 +97,9 @@ public:
 	void restoreState(not_null<SectionMemento*> memento);
 
 	void applySearch(const QString &query);
+	[[nodiscard]] const QString &searchQuery() const {
+		return _searchQuery;
+	}
 	void setChatMode(ChatMode mode);
 
 	[[nodiscard]] rpl::producer<int> selectedCountChanges() const;

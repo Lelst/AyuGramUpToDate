@@ -61,6 +61,7 @@ public:
 
 	void goBack();
 	void showSearch();
+	void restoreSearchQuery(const QString &query);
 	bool setSearchFocus();
 
 protected:
@@ -219,10 +220,14 @@ FixedBar::FixedBar(
 		_backButton.get(),
 		peer,
 		st::topBarInfoButton);
-	userpic->setPointerCursor(true);
-	userpic->setClickedCallback([controller, peer] {
-		controller->showPeerHistory(peer);
-	});
+	if (peer->isMinimalLoaded()) {
+		userpic->setPointerCursor(true);
+		userpic->setClickedCallback([controller, peer] {
+			controller->showPeerHistory(peer);
+		});
+	} else {
+		userpic->setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
 	_backButton->setWidget(userpic);
 }
 
@@ -241,6 +246,34 @@ bool FixedBar::setSearchFocus() {
 void FixedBar::showSearch() {
 	if (_searchEnabled && !_searchShown) {
 		toggleSearch();
+	}
+}
+
+void FixedBar::restoreSearchQuery(const QString &query) {
+	if (!_searchEnabled) {
+		return;
+	}
+	_searchShownAnimation.stop();
+	_searchTimer.cancel();
+	_searchShown = !query.isEmpty();
+	_field->setText(query);
+	_searchTimer.cancel();
+	_cancel->toggle(_searchShown, anim::type::instant);
+	_search->setDisabled(_searchShown);
+	_search->setIconOverride(
+		_searchShown ? &st::topBarSearch.icon : nullptr,
+		_searchShown ? &st::topBarSearch.icon : nullptr);
+	_search->setRippleColorOverride(
+		_searchShown ? &st::topBarBg : nullptr);
+	_search->setCursor(
+		_searchShown ? style::cur_default : style::cur_pointer);
+	_backButton->setOpacity(_searchShown ? 0. : 1.);
+	if (!_animatingMode) {
+		_field->setVisible(_searchShown);
+	}
+	updateTogglesVisibility();
+	if (width() > 0) {
+		resizeToWidth(width());
 	}
 }
 
@@ -349,7 +382,7 @@ void FixedBar::updateTogglesVisibility() {
 
 int FixedBar::resizeGetHeight(int newWidth) {
 	const auto offset = st::historySendRight + st::lineWidth;
-	const auto gap = style::ConvertScale(6);
+	const auto gap = st::ayuHistoryTopBarPillSkip;
 	const auto searchShownLeft = st::topBarArrowPadding.left();
 	const auto searchHiddenLeft = _searchEnabled
 		? newWidth - _search->width() - offset
@@ -361,7 +394,7 @@ int FixedBar::resizeGetHeight(int newWidth) {
 		searchShownLeft,
 		searchShown);
 	if (_searchEnabled) {
-		_search->moveToLeft(searchCurrentLeft, 0);
+		_search->moveToLeft(searchCurrentLeft, 0, newWidth);
 	}
 	const auto newHeight = _backButton->height();
 	const auto searchActive = searchOverlayActive();
@@ -372,20 +405,24 @@ int FixedBar::resizeGetHeight(int newWidth) {
 				rightEdge -= gap + _modeToggle->width();
 				_modeToggle->moveToLeft(
 					rightEdge,
-					(newHeight - _modeToggle->height()) / 2);
+					(newHeight - _modeToggle->height()) / 2,
+					newWidth);
 			}
 			if (_chatMode.current() == ChatMode::Edits) {
 				rightEdge -= gap + _diffToggle->width();
 				_diffToggle->moveToLeft(
 					rightEdge,
-					(newHeight - _diffToggle->height()) / 2);
+					(newHeight - _diffToggle->height()) / 2,
+					newWidth);
 			}
 		} else {
-			rightEdge = newWidth - style::ConvertScale(12)
+			rightEdge = newWidth
+				- st::ayuHistoryTopBarPillRight
 				- _diffToggle->width();
 			_diffToggle->moveToLeft(
 				rightEdge,
-				(newHeight - _diffToggle->height()) / 2);
+				(newHeight - _diffToggle->height()) / 2,
+				newWidth);
 		}
 	}
 	const auto backWidth = (!searchActive && !_animatingMode)
@@ -393,17 +430,18 @@ int FixedBar::resizeGetHeight(int newWidth) {
 		: searchCurrentLeft;
 	_backButton->setOpacity(1. - searchShown);
 	_backButton->resizeToWidth(std::max(backWidth, 0));
-	_backButton->moveToLeft(0, 0);
+	_backButton->moveToLeft(0, 0, newWidth);
 
 	const auto cancelLeft = newWidth - _cancel->width() - offset;
-	_cancel->moveToLeft(cancelLeft, 0);
+	_cancel->moveToLeft(cancelLeft, 0, newWidth);
 
 	const auto fieldLeft = searchShownLeft + _search->width();
 	_field->setGeometryToLeft(
 		fieldLeft,
 		st::historyAdminLogSearchTop,
-		cancelLeft - fieldLeft,
-		_field->height());
+		std::max(cancelLeft - fieldLeft, 0),
+		_field->height(),
+		newWidth);
 
 	return newHeight;
 }
@@ -418,8 +456,8 @@ void FixedBar::setAnimatingMode(bool enabled) {
 		} else {
 			setAttribute(Qt::WA_OpaquePaintEvent);
 			showChildren();
-			_field->hide();
-			_cancel->setVisible(false);
+			_field->setVisible(_searchShown);
+			_cancel->toggle(_searchShown, anim::type::instant);
 			if (!_searchEnabled) {
 				_search->hide();
 			}
@@ -680,6 +718,9 @@ void Widget::restoreState(not_null<SectionMemento*> memento) {
 		_fixedBar->setChatMode(memento->chatMode(), false);
 	}
 	_inner->restoreState(memento);
+	if (!_itemId) {
+		_fixedBar->restoreSearchQuery(_inner->searchQuery());
+	}
 	const auto scrollTop = memento->getScrollTop();
 	_scroll->scrollToY(scrollTop);
 	_inner->setVisibleTopBottom(scrollTop, scrollTop + _scroll->height());
