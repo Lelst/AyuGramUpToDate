@@ -11,6 +11,7 @@
 #include "ayu/utils/telegram_helpers.h"
 #include "boxes/peer_list_box.h"
 #include "core/application.h"
+#include "data/data_changes.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_session.h"
@@ -32,6 +33,7 @@
 #include "ui/wrap/padding_wrap.h"
 #include "window/window_session_controller.h"
 
+#include "styles/style_ayu_styles.h"
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
@@ -193,6 +195,10 @@ public:
 		-> const base::flat_set<QChar> & override;
 	[[nodiscard]] auto generateNameWords() const
 		-> const base::flat_set<QString> & override;
+	void preloadUserpic() override;
+
+	[[nodiscard]] PeerData *resolvedPeer() const;
+	void refreshUserpic();
 
 	QSize rightActionSize() const override;
 	QMargins rightActionMargins() const override;
@@ -213,7 +219,7 @@ private:
 
 	PeerSummary _summary;
 	PeerData *_resolvedPeer = nullptr;
-	Ui::PeerUserpicView _resolvedUserpic;
+	std::shared_ptr<Ui::PeerUserpicView> _resolvedUserpic;
 	QString _displayName;
 	base::flat_set<QChar> _nameFirstLetters;
 	base::flat_set<QString> _nameWords;
@@ -230,7 +236,10 @@ ArchivePeerRow::ArchivePeerRow(
 	session,
 	summary.dialogId,
 	summary.peerType,
-	true)) {
+	true))
+, _resolvedUserpic(_resolvedPeer
+	? std::make_shared<Ui::PeerUserpicView>()
+	: nullptr) {
 	_displayName = _resolvedPeer
 		? _resolvedPeer->name()
 		: FallbackTitle(_summary);
@@ -265,17 +274,37 @@ QString ArchivePeerRow::generateShortName() {
 	return _resolvedPeer ? _resolvedPeer->shortName() : _displayName;
 }
 
+void ArchivePeerRow::preloadUserpic() {
+	if (_resolvedPeer) {
+		_resolvedPeer->loadUserpic();
+	}
+}
+
+PeerData *ArchivePeerRow::resolvedPeer() const {
+	return _resolvedPeer;
+}
+
+void ArchivePeerRow::refreshUserpic() {
+	if (_resolvedPeer && _resolvedUserpic) {
+		*_resolvedUserpic = {};
+		_resolvedPeer->loadUserpic();
+	}
+}
+
 PaintRoundImageCallback ArchivePeerRow::generatePaintUserpicCallback(
 		bool forceRound) {
-	(void)forceRound;
 	if (_resolvedPeer) {
 		const auto peer = _resolvedPeer;
-		if (!_resolvedUserpic.cloud && peer->hasUserpic()) {
-			_resolvedUserpic = peer->createUserpicView();
+		peer->loadUserpic();
+		if (forceRound && (peer->isForum() || peer->isMonoforum())) {
+			return ForceRoundUserpicCallback(peer);
 		}
-		auto userpic = _resolvedUserpic;
-		return [=](QPainter &p, int x, int y, int outerWidth, int size) mutable {
-			peer->paintUserpicLeft(p, userpic, x, y, outerWidth, size);
+		if (!_resolvedUserpic->cloud && peer->hasUserpic()) {
+			*_resolvedUserpic = peer->createUserpicView();
+		}
+		const auto userpic = _resolvedUserpic;
+		return [=](QPainter &p, int x, int y, int outerWidth, int size) {
+			peer->paintUserpicLeft(p, *userpic, x, y, outerWidth, size);
 		};
 	}
 	const auto colorIndex = std::abs(_summary.dialogId) % 7;
@@ -299,7 +328,7 @@ auto ArchivePeerRow::generateNameWords() const
 }
 
 QSize ArchivePeerRow::rightActionSize() const {
-	const auto side = style::ConvertScale(32);
+	const auto side = st::ayuArchiveRowActionSize;
 	return QSize(side, side);
 }
 
@@ -309,7 +338,7 @@ QMargins ArchivePeerRow::rightActionMargins() const {
 	return QMargins(
 		0,
 		(itemHeight - size.height()) / 2,
-		style::ConvertScale(10),
+		st::ayuArchiveRowActionRight,
 		0);
 }
 
@@ -370,29 +399,35 @@ public:
 	base::unique_qptr<Ui::PopupMenu> rowContextMenu(
 		QWidget *parent,
 		not_null<PeerListRow*> row) override;
-	[[nodiscard]] bool trackSelectedList() override {
-		return false;
-	}
+	[[nodiscard]] bool trackSelectedList() override;
 
 	[[nodiscard]] bool empty() const;
 	[[nodiscard]] bool allSelected() const;
 	[[nodiscard]] std::vector<PeerListRowId> selectedIds() const;
 	[[nodiscard]] rpl::producer<int> selectedCountValue() const;
+	[[nodiscard]] rpl::producer<int> visibleCountValue() const;
+	[[nodiscard]] rpl::producer<bool> allSelectedValue() const;
 	[[nodiscard]] rpl::producer<bool> emptyValue() const;
 
+	void setSearchQuery(const QString &query);
 	void toggleSelectAll();
-	void deleteSelected(
-		const std::vector<PeerListRowId> &selectedIds,
-		Fn<void()> onDone);
+	void deleteSelected(const std::vector<PeerListRowId> &selectedIds);
 
 private:
+	[[nodiscard]] bool rowMatchesSearch(not_null<PeerListRow*> row) const;
+	[[nodiscard]] auto visibleRows() const
+		-> std::vector<not_null<PeerListRow*>>;
 	void updateState();
 
 	const not_null<Window::SessionController*> _controller;
 	std::vector<PeerSummary> _summaries;
 	std::map<ID, PeerSummary> _summaryByDialog;
+	base::flat_map<not_null<PeerData*>, std::vector<PeerListRowId>> _rowsByPeer;
 	base::flat_set<PeerListRowId> _selectedIds;
+	QStringList _searchWords;
 	rpl::variable<int> _selectedCount = 0;
+	rpl::variable<int> _visibleCount = 0;
+	rpl::variable<bool> _allVisibleSelected = false;
 	rpl::variable<bool> _empty = false;
 
 };
@@ -437,9 +472,27 @@ void ArchivePeersController::prepare() {
 			st::boxRowPadding));
 
 	for (const auto &summary : _summaries) {
-		delegate()->peerListAppendRow(
-			std::make_unique<ArchivePeerRow>(&session(), summary));
+		auto row = std::make_unique<ArchivePeerRow>(&session(), summary);
+		if (const auto peer = row->resolvedPeer()) {
+			_rowsByPeer[peer].push_back(row->id());
+		}
+		delegate()->peerListAppendRow(std::move(row));
 	}
+	session().changes().peerUpdates(
+		Data::PeerUpdate::Flag::Photo
+	) | rpl::on_next([=](const Data::PeerUpdate &update) {
+		const auto it = _rowsByPeer.find(update.peer);
+		if (it == _rowsByPeer.end()) {
+			return;
+		}
+		for (const auto rowId : it->second) {
+			if (const auto row = delegate()->peerListFindRow(rowId)) {
+				static_cast<ArchivePeerRow*>(row)->refreshUserpic();
+				row->invalidatePixmapsCache();
+				delegate()->peerListUpdateRow(row);
+			}
+		}
+	}, lifetime());
 	delegate()->peerListRefreshRows();
 	updateState();
 }
@@ -503,11 +556,15 @@ base::unique_qptr<Ui::PopupMenu> ArchivePeersController::rowContextMenu(
 		tr::ayu_ArchiveDeleteLogs(tr::now),
 		[=] {
 			if (weak) {
-				weak->deleteSelected({ rowId }, nullptr);
+				weak->deleteSelected({ rowId });
 			}
 		},
 		&st::menuIconDelete);
 	return menu;
+}
+
+bool ArchivePeersController::trackSelectedList() {
+	return false;
 }
 
 bool ArchivePeersController::empty() const {
@@ -515,8 +572,7 @@ bool ArchivePeersController::empty() const {
 }
 
 bool ArchivePeersController::allSelected() const {
-	const auto total = delegate()->peerListFullRowsCount();
-	return (total > 0) && (int(_selectedIds.size()) >= total);
+	return _allVisibleSelected.current();
 }
 
 std::vector<PeerListRowId> ArchivePeersController::selectedIds() const {
@@ -529,23 +585,79 @@ rpl::producer<int> ArchivePeersController::selectedCountValue() const {
 	return _selectedCount.value();
 }
 
+rpl::producer<int> ArchivePeersController::visibleCountValue() const {
+	return _visibleCount.value();
+}
+
+rpl::producer<bool> ArchivePeersController::allSelectedValue() const {
+	return _allVisibleSelected.value();
+}
+
 rpl::producer<bool> ArchivePeersController::emptyValue() const {
 	return _empty.value();
 }
 
+void ArchivePeersController::setSearchQuery(const QString &query) {
+	auto words = TextUtilities::PrepareSearchWords(query);
+	if (_searchWords != words) {
+		_searchWords = std::move(words);
+		updateState();
+	}
+}
+
+bool ArchivePeersController::rowMatchesSearch(
+		not_null<PeerListRow*> row) const {
+	if (_searchWords.isEmpty()) {
+		return true;
+	}
+	const auto &words = row->generateNameWords();
+	for (const auto &searchWord : _searchWords) {
+		const auto matched = ranges::any_of(
+			words,
+			[&](const QString &nameWord) {
+				return nameWord.startsWith(searchWord);
+			});
+		if (!matched) {
+			return false;
+		}
+	}
+	return true;
+}
+
+auto ArchivePeersController::visibleRows() const
+-> std::vector<not_null<PeerListRow*>> {
+	const auto total = delegate()->peerListFullRowsCount();
+	auto result = std::vector<not_null<PeerListRow*>>();
+	result.reserve(total);
+	for (auto i = 0; i < total; ++i) {
+		const auto row = delegate()->peerListRowAt(i);
+		if (rowMatchesSearch(row)) {
+			result.push_back(row);
+		}
+	}
+	return result;
+}
+
 void ArchivePeersController::updateState() {
+	const auto rows = visibleRows();
+	const auto visibleCount = int(rows.size());
+	const auto allVisible = (visibleCount > 0)
+		&& ranges::all_of(rows, [&](not_null<PeerListRow*> row) {
+			return _selectedIds.contains(row->id());
+		});
+	_visibleCount = visibleCount;
+	_allVisibleSelected = allVisible;
 	_selectedCount = int(_selectedIds.size());
 	_empty = (delegate()->peerListFullRowsCount() == 0);
 }
 
 void ArchivePeersController::toggleSelectAll() {
-	const auto total = delegate()->peerListFullRowsCount();
-	if (total <= 0) {
+	const auto rows = visibleRows();
+	if (rows.empty()) {
 		return;
 	}
 	const auto select = !allSelected();
-	for (auto i = 0; i < total; ++i) {
-		const auto row = delegate()->peerListRowAt(i);
+	for (const auto &row : rows) {
 		if (row->checked() != select) {
 			delegate()->peerListSetRowChecked(row, select);
 		}
@@ -559,8 +671,7 @@ void ArchivePeersController::toggleSelectAll() {
 }
 
 void ArchivePeersController::deleteSelected(
-		const std::vector<PeerListRowId> &selectedIds,
-		Fn<void()> onDone) {
+		const std::vector<PeerListRowId> &selectedIds) {
 	if (selectedIds.empty()) {
 		return;
 	}
@@ -614,18 +725,15 @@ void ArchivePeersController::deleteSelected(
 					}
 				}
 			}
+			close();
 			if (weak) {
 				weak->delegate()->peerListRefreshRows();
 				weak->updateState();
 			}
-			close();
 			controller->showToast(tr::ayu_ArchiveSelectedClearedToast(
 				tr::now,
 				lt_count,
 				count));
-			if (onDone) {
-				onDone();
-			}
 		},
 		.confirmText = tr::ayu_ArchiveDeleteAllConfirm(),
 		.cancelText = tr::lng_cancel(),
@@ -674,15 +782,27 @@ void ShowClearArchiveByPeerBox(
 
 	const auto initBox = [=](not_null<PeerListBox*> box) {
 		if (!rawController->empty()) {
-			const auto selectAllText = rawController->selectedCountValue(
-			) | rpl::map([=](int) {
-				return rawController->allSelected()
+			box->appendQueryChangedCallback([=](const QString &query) {
+				rawController->setSearchQuery(query);
+			});
+			const auto selectAllText = rawController->allSelectedValue(
+			) | rpl::map([](bool all) {
+				return all
 					? tr::ayu_ArchiveDeselectAll(tr::now)
 					: tr::ayu_ArchiveSelectAll(tr::now);
 			});
-			box->addLeftButton(selectAllText, [=] {
-				rawController->toggleSelectAll();
-			});
+			const auto selectAllButton = box->addLeftButton(
+				selectAllText,
+				[=] {
+					rawController->toggleSelectAll();
+				});
+			rawController->visibleCountValue(
+			) | rpl::on_next([=](int count) {
+				selectAllButton->setAttribute(
+					Qt::WA_TransparentForMouseEvents,
+					count <= 0);
+				selectAllButton->setDisabled(count <= 0);
+			}, selectAllButton->lifetime());
 
 			const auto deleteText = rawController->selectedCountValue(
 			) | rpl::map([](int count) {
@@ -700,13 +820,7 @@ void ShowClearArchiveByPeerBox(
 					if (selectedIds.empty()) {
 						return;
 					}
-					const auto weakBox = base::make_weak(box.get());
-					const auto weakController = base::make_weak(rawController);
-					rawController->deleteSelected(selectedIds, [=] {
-						if (weakBox && weakController && weakController->empty()) {
-							weakBox->closeBox();
-						}
-					});
+					rawController->deleteSelected(selectedIds);
 				},
 				st::attentionBoxButton);
 			rawController->selectedCountValue(
@@ -716,6 +830,16 @@ void ShowClearArchiveByPeerBox(
 					count <= 0);
 				deleteButton->setDisabled(count <= 0);
 			}, deleteButton->lifetime());
+
+			const auto weakBox = base::make_weak(box.get());
+			rawController->emptyValue(
+			) | rpl::filter([](bool empty) {
+				return empty;
+			}) | rpl::on_next([=] {
+				if (weakBox) {
+					weakBox->closeBox();
+				}
+			}, box->lifetime());
 		}
 		box->addButton(tr::lng_cancel(), [=] {
 			box->closeBox();

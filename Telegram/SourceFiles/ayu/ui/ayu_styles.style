@@ -171,3 +171,6 @@ ayuHistoryTopBarPill: RoundButton(defaultLightButton) {
 		font: font(12px semibold);
 	}
 }
+
+ayuArchiveRowActionSize: 32px;
+ayuArchiveRowActionRight: 10px;
