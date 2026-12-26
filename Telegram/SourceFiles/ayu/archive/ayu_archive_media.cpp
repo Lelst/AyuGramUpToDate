@@ -137,6 +137,7 @@ struct ActiveCapture {
 
 std::map<ID, std::unique_ptr<ActiveCapture>> gActiveCaptures;
 std::atomic<uint64> gNextCaptureToken{ 0 };
+std::atomic<uint64> gTempFileCounter{ 0 };
 
 [[nodiscard]] uint64 NextCaptureToken() {
 	return ++gNextCaptureToken;
@@ -239,7 +240,8 @@ void CleanupCapture(ID recordId, uint64 expectedToken = 0) {
 	if (!QDir().mkpath(dir)) {
 		return {};
 	}
-	const auto tempPath = absTargetPath + u".part"_q;
+	const auto tempPath = absTargetPath
+		+ u".%1.part"_q.arg(++gTempFileCounter);
 	QFile::remove(tempPath);
 	auto file = QFile(tempPath);
 	if (!file.open(QIODevice::WriteOnly)
@@ -272,7 +274,8 @@ void CleanupCapture(ID recordId, uint64 expectedToken = 0) {
 	if (!QDir().mkpath(dir)) {
 		return {};
 	}
-	const auto tempPath = absTargetPath + u".part"_q;
+	const auto tempPath = absTargetPath
+		+ u".%1.part"_q.arg(++gTempFileCounter);
 	QFile::remove(tempPath);
 	if (!QFile::copy(sourcePath, tempPath)) {
 		QFile::remove(tempPath);
@@ -374,24 +377,25 @@ void CopyFileAsync(
 	});
 }
 
-void SaveThumbFromImage(
+bool SaveThumbFromImage(
 		ID recordId,
 		uint64 generation,
 		ID userId,
 		ID dialogId,
 		Image *image) {
 	if (!image || image->isNull()) {
-		return;
+		return false;
 	}
 	const auto bytes = EncodeJpeg(image->original(), 82);
 	if (bytes.isEmpty()) {
-		return;
+		return false;
 	}
 	const auto relPath = AyuArchive::relativeMediaPath(
 		userId,
 		dialogId,
 		u"t_%1.jpg"_q.arg(recordId));
 	SaveBytesAsync(recordId, generation, relPath, bytes, true, false);
+	return true;
 }
 
 void SavePhotoFallbackThumbsFromCache(
@@ -402,12 +406,14 @@ void SavePhotoFallbackThumbsFromCache(
 		const Storage::Cache::Key &bestKey,
 		const Storage::Cache::Key &smallKey,
 		const Storage::Cache::Key &thumbKey) {
-	const auto tryKey = [&](const Storage::Cache::Key &key) {
-		if (!key.valid() || key == bestKey) {
+	const auto trySmall = [=] {
+		if (!smallKey.valid()
+			|| smallKey == bestKey
+			|| smallKey == thumbKey) {
 			return;
 		}
 		session->data().cache().get(
-			key,
+			smallKey,
 			crl::guard(session, [=](QByteArray &&bytes) {
 				if (generation != AyuArchive::generation()) {
 					return;
@@ -424,9 +430,28 @@ void SavePhotoFallbackThumbsFromCache(
 				}
 			}));
 	};
-	tryKey(thumbKey);
-	if (smallKey != thumbKey) {
-		tryKey(smallKey);
+	if (thumbKey.valid() && thumbKey != bestKey) {
+		session->data().cache().get(
+			thumbKey,
+			crl::guard(session, [=](QByteArray &&bytes) {
+				if (generation != AyuArchive::generation()) {
+					return;
+				}
+				const auto cleaned = StripPartialPrefix(bytes);
+				if (IsValidImageBytes(cleaned)) {
+					SaveBytesAsync(
+						recordId,
+						generation,
+						thumbRelPath,
+						cleaned,
+						true,
+						false);
+					return;
+				}
+				trySmall();
+			}));
+	} else {
+		trySmall();
 	}
 }
 
@@ -556,20 +581,9 @@ void CapturePhoto(
 	const auto smallKey = smallLoc.file().cacheKey();
 	const auto thumbKey = thumbLoc.file().cacheKey();
 
+	auto thumbScheduled = false;
 	auto view = photo->activeMediaView();
 	if (view) {
-		if (const auto thumb = view->image(Data::PhotoSize::Thumbnail)) {
-			SaveThumbFromImage(recordId, generation, userId, dialogId, thumb);
-		} else if (const auto small = view->image(Data::PhotoSize::Small)) {
-			SaveThumbFromImage(recordId, generation, userId, dialogId, small);
-		} else if (const auto inlineThumb = view->thumbnailInline()) {
-			SaveThumbFromImage(
-				recordId,
-				generation,
-				userId,
-				dialogId,
-				inlineThumb);
-		}
 		const auto rawBytes = view->imageBytes(bestSize);
 		if (!rawBytes.isEmpty()) {
 			const auto isPartial = IsPartialCacheData(rawBytes);
@@ -592,6 +606,7 @@ void CapturePhoto(
 					cleaned,
 					true,
 					false);
+				thumbScheduled = true;
 			}
 		}
 		if (const auto large = view->image(bestSize)) {
@@ -605,6 +620,30 @@ void CapturePhoto(
 					false,
 					false);
 				return;
+			}
+		}
+		if (!thumbScheduled) {
+			if (const auto thumb = view->image(Data::PhotoSize::Thumbnail)) {
+				thumbScheduled = SaveThumbFromImage(
+					recordId,
+					generation,
+					userId,
+					dialogId,
+					thumb);
+			} else if (const auto small = view->image(Data::PhotoSize::Small)) {
+				thumbScheduled = SaveThumbFromImage(
+					recordId,
+					generation,
+					userId,
+					dialogId,
+					small);
+			} else if (const auto inlineThumb = view->thumbnailInline()) {
+				thumbScheduled = SaveThumbFromImage(
+					recordId,
+					generation,
+					userId,
+					dialogId,
+					inlineThumb);
 			}
 		}
 	}
@@ -712,15 +751,6 @@ void CapturePhoto(
 
 	gActiveCaptures.emplace(recordId, std::move(capture));
 
-	SavePhotoFallbackThumbsFromCache(
-		recordId,
-		generation,
-		session,
-		thumbRelPath,
-		bestKey,
-		smallKey,
-		thumbKey);
-
 	if (bestKey.valid()) {
 		photo->owner().cache().get(
 			bestKey,
@@ -728,6 +758,7 @@ void CapturePhoto(
 				if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 					return;
 				}
+				auto hasThumb = thumbScheduled;
 				if (!bytes.isEmpty()) {
 					const auto isPartial = IsPartialCacheData(bytes);
 					const auto cleaned = StripPartialPrefix(bytes);
@@ -743,18 +774,41 @@ void CapturePhoto(
 								captureToken);
 							return;
 						}
-						SaveBytesAsync(
-							recordId,
-							generation,
-							thumbRelPath,
-							cleaned,
-							true,
-							false);
+						if (!hasThumb) {
+							SaveBytesAsync(
+								recordId,
+								generation,
+								thumbRelPath,
+								cleaned,
+								true,
+								false);
+							hasThumb = true;
+						}
 					}
+				}
+				if (!hasThumb) {
+					SavePhotoFallbackThumbsFromCache(
+						recordId,
+						generation,
+						session,
+						thumbRelPath,
+						bestKey,
+						smallKey,
+						thumbKey);
 				}
 				startCloudLoad();
 			}));
 	} else {
+		if (!thumbScheduled) {
+			SavePhotoFallbackThumbsFromCache(
+				recordId,
+				generation,
+				session,
+				thumbRelPath,
+				bestKey,
+				smallKey,
+				thumbKey);
+		}
 		startCloudLoad();
 	}
 }
@@ -1316,15 +1370,6 @@ void captureFromCachedMeta(
 				QByteArray::fromBase64(QByteArray::fromStdString(photoLocB64)))
 			: std::optional<DownloadLocation>();
 
-		SavePhotoFallbackThumbsFromCache(
-			recordId,
-			generation,
-			session,
-			thumbRelPath,
-			bestKey,
-			smallKey,
-			thumbKey);
-
 		if (!localPath.isEmpty()) {
 			const auto info = QFileInfo(localPath);
 			if (info.exists() && info.isFile() && info.size() > 0) {
@@ -1431,6 +1476,7 @@ void captureFromCachedMeta(
 							captureToken)) {
 						return;
 					}
+					auto hasThumb = false;
 					if (!bytes.isEmpty()) {
 						const auto isPartial = IsPartialCacheData(bytes);
 						const auto cleaned = StripPartialPrefix(bytes);
@@ -1453,11 +1499,30 @@ void captureFromCachedMeta(
 								cleaned,
 								true,
 								false);
+							hasThumb = true;
 						}
+					}
+					if (!hasThumb) {
+						SavePhotoFallbackThumbsFromCache(
+							recordId,
+							generation,
+							session,
+							thumbRelPath,
+							bestKey,
+							smallKey,
+							thumbKey);
 					}
 					startCloudLoad();
 				}));
 		} else {
+			SavePhotoFallbackThumbsFromCache(
+				recordId,
+				generation,
+				session,
+				thumbRelPath,
+				bestKey,
+				smallKey,
+				thumbKey);
 			startCloudLoad();
 		}
 		return;
