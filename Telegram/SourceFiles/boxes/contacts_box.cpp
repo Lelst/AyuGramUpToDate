@@ -72,6 +72,7 @@ private:
 
 	const Fn<bool()> _selecting;
 	Ui::RoundCheckbox _check;
+	rpl::lifetime _lifetime;
 
 };
 
@@ -83,6 +84,14 @@ SelectableContactRow::SelectableContactRow(
 , _selecting(std::move(selecting))
 , _check(st::defaultPeerListCheck, [=] { repaint(this); }) {
 	_check.setDisplayInactive(true);
+	user->flagsValue(
+	) | rpl::skip(1) | rpl::filter([](const UserData::Flags::Change &change) {
+		return bool(change.diff & UserDataFlag::MutualContact);
+	}) | rpl::on_next([this, repaint = std::move(repaint)] {
+		if (AyuSettings::getInstance().showMutualContactIndicator()) {
+			repaint(this);
+		}
+	}, _lifetime);
 }
 
 void SelectableContactRow::setSelected(
