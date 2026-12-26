@@ -484,6 +484,7 @@ public:
 		std::unique_ptr<Data::Media> media,
 		const TextWithEntities &caption,
 		const QString &hint);
+	void clearArchivedMedia();
 	[[nodiscard]] bool isBurnt() const;
 	[[nodiscard]] bool wasDeletedAnimated() const;
 	void markDeletedAnimated();

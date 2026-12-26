@@ -4514,6 +4514,34 @@ void HistoryItem::applyArchivedMedia(
 	}
 }
 
+void HistoryItem::clearArchivedMedia() {
+	if (!_restoredFromArchive || _deleted) {
+		return;
+	}
+	_restoredFromArchive = false;
+	const auto wasServiceMessage = _isServiceMessage;
+	auto text = tr::lng_message_empty(tr::now, tr::marked);
+	if (const auto media = this->media()) {
+		if (const auto document = media->document()) {
+			document->clearLocalCache();
+			text = (document->isVideoFile()
+				? tr::lng_ttl_video_expired
+				: document->isVoiceMessage()
+				? tr::lng_ttl_voice_expired
+				: document->isVideoMessage()
+				? tr::lng_ttl_round_expired
+				: tr::lng_message_empty)(tr::now, tr::marked);
+		} else if (const auto photo = media->photo()) {
+			photo->clearLocalCache();
+			text = tr::lng_ttl_photo_expired(tr::now, tr::marked);
+		}
+	}
+	applyEditionToHistoryCleared();
+	_isServiceMessage = wasServiceMessage;
+	updateServiceText({ std::move(text) });
+	_flags |= MessageFlag::ReactionsAllowed;
+}
+
 bool HistoryItem::isBurnt() const {
 	return media() && media()->ttlSeconds() && !hasUnreadMediaFlag();
 }
