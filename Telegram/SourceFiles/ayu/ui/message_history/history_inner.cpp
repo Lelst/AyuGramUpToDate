@@ -75,6 +75,7 @@
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 
+#include <QtCore/QFileInfo>
 #include <QtGui/QClipboard>
 #include <QtWidgets/QApplication>
 
@@ -1470,6 +1471,7 @@ void InnerWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 	}();
 	const auto actionItem = actionView ? actionView->data().get() : nullptr;
 	const auto actionItemId = actionItem ? actionItem->fullId() : FullMsgId();
+	auto shownInFolderPath = QString();
 	if (actionItem && canReply()) {
 		const auto phrase = selectedQuote(actionItem)
 			? tr::lng_context_quote_and_reply
@@ -1532,7 +1534,9 @@ void InnerWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 						}, &st::menuIconShowInChat);
 					}
 				}
-				if (!lnkDocument->filepath(true).isEmpty()) {
+				const auto filepath = lnkDocument->filepath(true);
+				if (!filepath.isEmpty()) {
+					shownInFolderPath = filepath;
 					const auto showText = Platform::IsMac()
 						? tr::lng_context_show_in_finder(tr::now)
 						: tr::lng_context_show_in_folder(tr::now);
@@ -1660,7 +1664,10 @@ void InnerWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 						userId,
 						dialogId,
 						itemIt->second);
-				if (!archivedPath.isEmpty()) {
+				if (!archivedPath.isEmpty()
+					&& (shownInFolderPath.isEmpty()
+						|| (QFileInfo(shownInFolderPath)
+							!= QFileInfo(archivedPath)))) {
 					_menu->addAction(
 						tr::ayu_ArchiveRevealInFinder(tr::now),
 						[=] { File::ShowInFolder(archivedPath); },
