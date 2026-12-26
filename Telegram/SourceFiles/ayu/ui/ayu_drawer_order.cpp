@@ -8,7 +8,6 @@
 
 #include "api/api_news_feed.h"
 #include "ayu/ayu_settings.h"
-#include "ayu/ayu_ui_settings.h"
 #include "base/algorithm.h"
 #include "lang_auto.h"
 #include "main/main_app_config.h"
@@ -19,7 +18,6 @@
 #include "ui/ui_utility.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/scroll_area.h"
-#include "ui/widgets/shadow.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 #include "ui/wrap/vertical_layout_reorder.h"
@@ -33,6 +31,7 @@
 #include "styles/style_wallet.h"
 #include "styles/style_widgets.h"
 
+#include <rpl/combine.h>
 #include <QtGui/QPainter>
 
 #include <algorithm>
@@ -59,20 +58,24 @@ struct DrawerItemEntry {
 
 class DragHandle final : public Ui::RpWidget {
 public:
-	explicit DragHandle(not_null<Ui::RpWidget*> parent)
-	: Ui::RpWidget(parent) {
-		setAttribute(Qt::WA_TransparentForMouseEvents);
-		const auto &icon = st::usernamesReorderIcon;
-		resize(icon.width(), icon.height());
-	}
+	explicit DragHandle(not_null<Ui::RpWidget*> parent);
 
 protected:
-	void paintEvent(QPaintEvent *e) override {
-		auto p = QPainter(this);
-		st::usernamesReorderIcon.paintInCenter(p, rect());
-	}
+	void paintEvent(QPaintEvent *e) override;
 
 };
+
+DragHandle::DragHandle(not_null<Ui::RpWidget*> parent)
+: Ui::RpWidget(parent) {
+	setAttribute(Qt::WA_TransparentForMouseEvents);
+	const auto &icon = st::usernamesReorderIcon;
+	resize(icon.width(), icon.height());
+}
+
+void DragHandle::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	st::usernamesReorderIcon.paintInCenter(p, rect());
+}
 
 [[nodiscard]] const std::vector<DrawerItemEntry> &Items() {
 	static const auto kItems = std::vector<DrawerItemEntry>{
@@ -289,6 +292,9 @@ protected:
 			.title = [] { return tr::ayu_LocalBookmarksDrawer(); },
 			.titleNow = [] { return tr::ayu_LocalBookmarksDrawer(tr::now); },
 			.icon = &st::menuIconFave,
+			.available = [](not_null<Main::Session*>) {
+				return AyuSettings::getInstance().enableLocalBookmarks();
+			},
 			.getter = [](const AyuSettings &s) {
 				return s.showLocalBookmarksInDrawer();
 			},
@@ -369,9 +375,9 @@ protected:
 	return nullptr;
 }
 
-[[nodiscard]] int ComputeToggleWidth() {
+[[nodiscard]] int ComputeToggleWidth(bool materialSwitches) {
 	const auto &toggle = st::settingsButton.toggle;
-	const auto diameter = AyuUiSettings::isMaterialSwitches()
+	const auto diameter = materialSwitches
 		? toggle.diameter
 		: st::defaultToggleDiameter;
 	return 2 * toggle.border + diameter + toggle.width;
@@ -390,21 +396,14 @@ protected:
 
 } // namespace
 
-void Apply(not_null<Ui::VerticalLayout*> menu) {
+void Apply(not_null<Ui::VerticalLayout*> menu, int startIndex) {
 	const auto saved = AyuSettings::getInstance().drawerButtonsOrder();
 	if (saved.empty()) {
 		return;
 	}
 
 	const auto count = menu->count();
-	auto startIndex = 0;
-	for (auto i = 0; i != count; ++i) {
-		if (dynamic_cast<Ui::PlainShadow*>(menu->widgetAt(i).get())) {
-			startIndex = i + 1;
-			break;
-		}
-	}
-	if (count - startIndex < 2) {
+	if (startIndex < 0 || count - startIndex < 2) {
 		return;
 	}
 
@@ -513,6 +512,8 @@ void BuildDraggableDrawerList(Settings::Builder::SectionBuilder &builder) {
 				std::vector<std::string> fullOrder;
 				std::vector<std::string> displayedIds;
 				std::vector<int> displayedSlots;
+				std::unordered_map<std::string, not_null<Ui::RpWidget*>>
+					rowWidgets;
 				std::unique_ptr<Ui::VerticalLayoutReorder> reorder;
 				rpl::lifetime reorderLifetime;
 				bool dragging = false;
@@ -542,136 +543,140 @@ void BuildDraggableDrawerList(Settings::Builder::SectionBuilder &builder) {
 			};
 			computeDisplayed(state->fullOrder);
 
-			const auto rebuildList = [=](
-					Settings::HighlightRegistry *highlights) {
+			const auto startReorder = [=] {
 				state->reorderLifetime.destroy();
 				state->reorder = nullptr;
-				list->clear();
-
-				const auto &settings = AyuSettings::getInstance();
-				const auto gap = st::boxLittleSkip;
-				const auto toggleColumn = st::settingsButton.toggleSkip
-					+ ComputeToggleWidth();
-				const auto basePadding = st::settingsButton.padding;
-
-				for (const auto &id : state->displayedIds) {
-					const auto item = FindItem(id);
-					if (!item) {
-						continue;
+				if (state->displayedIds.size() < 2) {
+					return;
+				}
+				Ui::PostponeCall(list, [=] {
+					state->reorderLifetime.destroy();
+					state->reorder = nullptr;
+					if (state->displayedIds.size() < 2
+						|| list->count() < 2) {
+						return;
 					}
-					auto button = Settings::CreateButtonWithIcon(
-						list,
-						item->title(),
-						st::settingsButton,
-						{ item->icon });
-					const auto raw = button.data();
-					const auto handle = Ui::CreateChild<DragHandle>(raw);
-					handle->show();
-					raw->sizeValue(
-					) | rpl::on_next([=](QSize size) {
-						const auto dynamicOffset = st::settingsButton.toggleSkip
-							+ ComputeToggleWidth()
-							+ gap;
-						handle->moveToRight(
-							dynamicOffset,
-							(size.height() - handle->height()) / 2,
-							size.width());
-					}, handle->lifetime());
-
-					if (item->hasToggle) {
-						raw->setPaddingOverride(style::margins(
-							basePadding.left(),
-							basePadding.top(),
-							handle->width() + 2 * gap,
-							basePadding.bottom()));
-						raw->toggleOn(item->value(settings), true);
-						raw->setClickedCallback([
-							state,
-							getter = item->getter,
-							setter = item->setter
-						] {
-							if (state->dragging) {
-								return;
-							}
-							auto &s = AyuSettings::getInstance();
-							setter(s, !getter(s));
-						});
+					if (const auto scroll = FindEnclosingScrollArea(list)) {
+						state->reorder =
+							std::make_unique<Ui::VerticalLayoutReorder>(
+								list,
+								scroll);
 					} else {
-						raw->setCursor(style::cur_sizeall);
+						state->reorder =
+							std::make_unique<Ui::VerticalLayoutReorder>(
+								list);
+					}
+					state->reorder->updates(
+					) | rpl::on_next([=](
+							Ui::VerticalLayoutReorder::Single data) {
+						using ReorderState
+							= Ui::VerticalLayoutReorder::State;
+						if (data.state == ReorderState::Started) {
+							state->dragging = true;
+							return;
+						}
+						if (data.state == ReorderState::Applied) {
+							base::reorder(
+								state->displayedIds,
+								data.oldPosition,
+								data.newPosition);
+							auto merged = state->fullOrder;
+							for (auto i = 0;
+									i != int(state->displayedIds.size());
+									++i) {
+								merged[state->displayedSlots[i]]
+									= state->displayedIds[i];
+							}
+							state->fullOrder = merged;
+							if (merged == DefaultOrder()) {
+								AyuSettings::getInstance()
+									.setDrawerButtonsOrder({});
+							} else {
+								AyuSettings::getInstance()
+									.setDrawerButtonsOrder(
+										std::move(merged));
+							}
+						}
+						Ui::PostponeCall(list, [=] {
+							state->dragging = false;
+						});
+					}, state->reorderLifetime);
+					state->reorder->start();
+				});
+			};
+
+			const auto &settings = AyuSettings::getInstance();
+			const auto gap = st::boxLittleSkip;
+			const auto basePadding = st::settingsButton.padding;
+			for (const auto &id : state->displayedIds) {
+				const auto item = FindItem(id);
+				if (!item) {
+					continue;
+				}
+				auto button = Settings::CreateButtonWithIcon(
+					list,
+					item->title(),
+					st::settingsButton,
+					{ item->icon });
+				const auto raw = button.data();
+				const auto handle = Ui::CreateChild<DragHandle>(raw);
+				handle->show();
+				rpl::combine(
+					raw->sizeValue(),
+					settings.materialSwitchesValue()
+				) | rpl::on_next([=](QSize size, bool materialSwitches) {
+					const auto dynamicOffset = st::settingsButton.toggleSkip
+						+ ComputeToggleWidth(materialSwitches)
+						+ gap;
+					handle->moveToRight(
+						dynamicOffset,
+						(size.height() - handle->height()) / 2,
+						size.width());
+				}, handle->lifetime());
+
+				if (item->hasToggle) {
+					raw->setPaddingOverride(style::margins(
+						basePadding.left(),
+						basePadding.top(),
+						handle->width() + 2 * gap,
+						basePadding.bottom()));
+					raw->toggleOn(item->value(settings), true);
+					raw->setClickedCallback([
+						state,
+						getter = item->getter,
+						setter = item->setter
+					] {
+						if (state->dragging) {
+							return;
+						}
+						auto &s = AyuSettings::getInstance();
+						setter(s, !getter(s));
+					});
+				} else {
+					raw->setCursor(style::cur_sizeall);
+					settings.materialSwitchesValue(
+					) | rpl::on_next([=](bool materialSwitches) {
+						const auto toggleColumn = st::settingsButton.toggleSkip
+							+ ComputeToggleWidth(materialSwitches);
 						raw->setPaddingOverride(style::margins(
 							basePadding.left(),
 							basePadding.top(),
 							toggleColumn + handle->width() + 2 * gap,
 							basePadding.bottom()));
-					}
-
-					if (highlights && !item->searchId.isEmpty()) {
-						highlights->push_back({
-							item->searchId,
-							{ raw, {} },
-						});
-					}
-					list->add(std::move(button));
+						raw->update();
+					}, raw->lifetime());
 				}
 
-				if (state->displayedIds.size() >= 2) {
-					Ui::PostponeCall(list, [=] {
-						state->reorderLifetime.destroy();
-						state->reorder = nullptr;
-						if (state->displayedIds.size() < 2
-							|| list->count() < 2) {
-							return;
-						}
-						if (const auto scroll = FindEnclosingScrollArea(list)) {
-							state->reorder =
-								std::make_unique<Ui::VerticalLayoutReorder>(
-									list,
-									scroll);
-						} else {
-							state->reorder =
-								std::make_unique<Ui::VerticalLayoutReorder>(
-									list);
-						}
-						state->reorder->updates(
-						) | rpl::on_next([=](
-								Ui::VerticalLayoutReorder::Single data) {
-							using ReorderState
-								= Ui::VerticalLayoutReorder::State;
-							if (data.state == ReorderState::Started) {
-								state->dragging = true;
-								return;
-							}
-							if (data.state == ReorderState::Applied) {
-								base::reorder(
-									state->displayedIds,
-									data.oldPosition,
-									data.newPosition);
-								auto merged = state->fullOrder;
-								for (auto i = 0;
-										i != int(state->displayedIds.size());
-										++i) {
-									merged[state->displayedSlots[i]]
-										= state->displayedIds[i];
-								}
-								state->fullOrder = merged;
-								if (merged == DefaultOrder()) {
-									AyuSettings::getInstance()
-										.setDrawerButtonsOrder({});
-								} else {
-									AyuSettings::getInstance()
-										.setDrawerButtonsOrder(
-											std::move(merged));
-								}
-							}
-							Ui::PostponeCall(list, [=] {
-								state->dragging = false;
-							});
-						}, state->reorderLifetime);
-						state->reorder->start();
+				if (wctx.highlights && !item->searchId.isEmpty()) {
+					wctx.highlights->push_back({
+						item->searchId,
+						{ raw, {} },
 					});
 				}
-			};
-			rebuildList(wctx.highlights);
+				state->rowWidgets.emplace(id, raw);
+				list->add(std::move(button));
+			}
+			startReorder();
 
 			const auto resetWrap = container->add(
 				object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
@@ -681,11 +686,35 @@ void BuildDraggableDrawerList(Settings::Builder::SectionBuilder &builder) {
 						tr::ayu_DrawerOrderReset(),
 						st::settingsButtonLightNoIcon)));
 			resetWrap->entity()->setClickedCallback([=] {
+				state->reorderLifetime.destroy();
+				state->reorder = nullptr;
+				state->dragging = false;
 				AyuSettings::getInstance().setDrawerButtonsOrder({});
 				state->fullOrder = DefaultOrder();
 				computeDisplayed(state->fullOrder);
-				rebuildList(nullptr);
+				const auto count = list->count();
+				auto target = 0;
+				for (const auto &id : state->displayedIds) {
+					if (target >= count) {
+						break;
+					}
+					const auto it = state->rowWidgets.find(id);
+					if (it == state->rowWidgets.end()) {
+						continue;
+					}
+					const auto desiredWidget = it->second;
+					if (list->widgetAt(target) != desiredWidget) {
+						for (auto cur = target + 1; cur != count; ++cur) {
+							if (list->widgetAt(cur) == desiredWidget) {
+								list->reorderRows(cur, target);
+								break;
+							}
+						}
+					}
+					++target;
+				}
 				list->resizeToWidth(container->width());
+				startReorder();
 			});
 			resetWrap->toggleOn(
 				AyuSettings::getInstance().drawerButtonsOrderValue(

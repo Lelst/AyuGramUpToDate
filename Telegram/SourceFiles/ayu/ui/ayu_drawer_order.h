@@ -16,7 +16,7 @@ class VerticalLayout;
 
 namespace AyuDrawerOrder {
 
-void Apply(not_null<Ui::VerticalLayout*> menu);
+void Apply(not_null<Ui::VerticalLayout*> menu, int startIndex);
 void BuildDraggableDrawerList(Settings::Builder::SectionBuilder &builder);
 
 } // namespace AyuDrawerOrder

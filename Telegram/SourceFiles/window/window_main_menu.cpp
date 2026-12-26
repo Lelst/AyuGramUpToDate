@@ -735,6 +735,7 @@ void MainMenu::setupMenu() {
 		result->finishAnimating();
 		return result->entity();
 	};
+	auto reorderStartIndex = _menu->count();
 	if (!_controller->session().supportMode()) {
 		if (settings.showMyProfileInDrawer())
 		_menu->add(
@@ -755,6 +756,8 @@ void MainMenu::setupMenu() {
 		_menu->add(
 			object_ptr<Ui::PlainShadow>(_menu),
 			{ 0, st::mainMenuSkip, 0, st::mainMenuSkip });
+
+		reorderStartIndex = _menu->count();
 
 		if (settings.showNewGroupInDrawer())
 		AddMyChannelsBox(addAction(
@@ -982,6 +985,7 @@ void MainMenu::setupMenu() {
 		}, ghostModeToggle->lifetime());
 	}
 
+#if defined Q_OS_WIN || defined Q_OS_MAC
 	if (settings.showStreamerToggleInDrawer()) {
 		const auto streamerModeToggle = addAction(
 			tr::ayu_StreamerModeToggle(),
@@ -993,6 +997,7 @@ void MainMenu::setupMenu() {
 			AyuSettings::getInstance().setStreamerMode(enabled);
 		}, streamerModeToggle->lifetime());
 	}
+#endif // Q_OS_WIN || Q_OS_MAC
 
 	if (settings.enableLocalBookmarks()
 		&& settings.showLocalBookmarksInDrawer()) {
@@ -1014,7 +1019,7 @@ void MainMenu::setupMenu() {
 	}
 
 	if (!_controller->session().supportMode()) {
-		AyuDrawerOrder::Apply(_menu);
+		AyuDrawerOrder::Apply(_menu, reorderStartIndex);
 	}
 }
 
