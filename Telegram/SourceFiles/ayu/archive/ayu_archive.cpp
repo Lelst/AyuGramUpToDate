@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
 
 namespace AyuArchive {
@@ -100,7 +101,9 @@ struct CachedSnapshot {
 
 struct PendingMediaCapture {
 	ID recordId = 0;
+	ID userId = 0;
 	uint64 generation = 0;
+	uint64 dialogGeneration = 0;
 	ID dialogId = 0;
 	MediaMeta meta;
 	std::string mediaCacheJson;
@@ -115,8 +118,24 @@ bool gQuitConnected = false;
 std::vector<CachedSnapshot> gPendingSnapshots;
 bool gDeletedDialogsLoaded = false;
 base::flat_set<std::pair<ID, ID>> gDeletedDialogs;
+base::flat_map<std::pair<ID, ID>, uint64> gDialogGenerations;
 std::atomic<bool> gSnapshotFlushScheduled{ false };
+std::atomic<bool> gFlushQueued{ false };
 std::atomic<bool> gShuttingDown{ false };
+
+[[nodiscard]] size_t PendingSnapshotCount() {
+	std::lock_guard lock(gPendingMutex);
+	return gPendingSnapshots.size();
+}
+
+[[nodiscard]] uint64 DialogGenerationLocked(ID userId, ID dialogId) {
+	const auto it = gDialogGenerations.find({ userId, dialogId });
+	return (it != gDialogGenerations.end()) ? it->second : uint64(0);
+}
+
+void BumpDialogGenerationLocked(ID userId, ID dialogId) {
+	gDialogGenerations[{ userId, dialogId }] += 1;
+}
 
 [[nodiscard]] bool HasPendingSnapshots() {
 	std::lock_guard lock(gPendingMutex);
@@ -552,6 +571,7 @@ sqlite3 *EnsureDatabaseLocked(
 		// If the user deleted the folder/file externally, reopen cleanly.
 		if (gOpenedDbPath != dbPath || !QFile::exists(dbPath)) {
 			CloseLocked(false);
+			ClearDeletedDialogsCache();
 		} else {
 			return gDb;
 		}
@@ -646,6 +666,18 @@ void UpsertPeerLocked(sqlite3 *db, ID userId, not_null<PeerData*> peer) {
 		PeerTypeForPeer(peer),
 		peer->name(),
 		PeerUsernameForPeer(peer));
+}
+
+void UpsertItemPeersLocked(
+		sqlite3 *db,
+		ID userId,
+		not_null<HistoryItem*> item) {
+	const auto peer = item->history()->peer;
+	UpsertPeerLocked(db, userId, peer);
+	const auto from = item->from();
+	if (from != peer) {
+		UpsertPeerLocked(db, userId, from);
+	}
 }
 
 [[nodiscard]] bool IsPeerTypeArchiveAllowed(int peerType) {
@@ -1043,13 +1075,42 @@ void PruneEmptyPeerLocked(sqlite3 *db, ID userId, ID dialogId) {
 		db,
 		"SELECT 1 FROM cached_messages "
 		"WHERE user_id = ?1 AND dialog_id = ?2 LIMIT 1;");
-	if (checkCached.valid()) {
-		sqlite3_bind_int64(checkCached.get(), 1, userId);
-		sqlite3_bind_int64(checkCached.get(), 2, dialogId);
-		if (sqlite3_step(checkCached.get()) == SQLITE_ROW) {
-			return;
-		}
+	if (!checkCached.valid()) {
+		return;
 	}
+	sqlite3_bind_int64(checkCached.get(), 1, userId);
+	sqlite3_bind_int64(checkCached.get(), 2, dialogId);
+	if (sqlite3_step(checkCached.get()) == SQLITE_ROW) {
+		return;
+	}
+
+	const auto absDialogId = std::abs(dialogId);
+	Statement checkSender(
+		db,
+		"SELECT 1 FROM archived_messages "
+		"WHERE user_id = ?1 AND from_id = ?2 LIMIT 1;");
+	if (!checkSender.valid()) {
+		return;
+	}
+	sqlite3_bind_int64(checkSender.get(), 1, userId);
+	sqlite3_bind_int64(checkSender.get(), 2, absDialogId);
+	if (sqlite3_step(checkSender.get()) == SQLITE_ROW) {
+		return;
+	}
+
+	Statement checkCachedSender(
+		db,
+		"SELECT 1 FROM cached_messages "
+		"WHERE user_id = ?1 AND from_id = ?2 LIMIT 1;");
+	if (!checkCachedSender.valid()) {
+		return;
+	}
+	sqlite3_bind_int64(checkCachedSender.get(), 1, userId);
+	sqlite3_bind_int64(checkCachedSender.get(), 2, absDialogId);
+	if (sqlite3_step(checkCachedSender.get()) == SQLITE_ROW) {
+		return;
+	}
+
 	Statement delPeer(
 		db,
 		"DELETE FROM peers WHERE user_id = ?1 AND dialog_id = ?2;");
@@ -1236,6 +1297,7 @@ void shutdown() {
 		}
 	}
 	ClearDeletedDialogsCache();
+	gDialogGenerations.clear();
 	CloseLocked(true);
 }
 
@@ -1436,6 +1498,13 @@ struct QueuedItemCapture {
 
 	if (upsertedPeers.emplace(userId, dialogId).second) {
 		UpsertPeerLocked(db, userId, peer);
+	}
+	const auto from = item->from();
+	if (from != peer) {
+		const auto fromDialogId = getDialogIdFromPeer(from);
+		if (upsertedPeers.emplace(userId, fromDialogId).second) {
+			UpsertPeerLocked(db, userId, from);
+		}
 	}
 
 	auto recordId = ID(0);
@@ -1645,7 +1714,7 @@ void archiveTtlMedia(not_null<HistoryItem*> item) {
 		}
 
 		if (!recordId) {
-			UpsertPeerLocked(db, userId, peer);
+			UpsertItemPeersLocked(db, userId, item);
 			recordId = InsertRowLocked(db, EntryKind::ViewOnce, item, meta);
 			inserted = (recordId > 0);
 			needCapture = inserted;
@@ -1687,7 +1756,7 @@ void archiveEditedMessage(not_null<HistoryItem*> item) {
 		if (!db) {
 			return;
 		}
-		UpsertPeerLocked(db, userId, peer);
+		UpsertItemPeersLocked(db, userId, item);
 		gen = gGeneration.load();
 		recordId = InsertRowLocked(db, EntryKind::Edited, item, meta);
 	}
@@ -1774,20 +1843,30 @@ void cacheMessageSnapshot(not_null<HistoryItem*> item) {
 	auto flushNow = false;
 	{
 		std::lock_guard lock(gPendingMutex);
+		if (gPendingSnapshots.size() >= kMaxPendingSnapshots) {
+			const auto dropCount = gPendingSnapshots.size()
+				- kMaxPendingSnapshots
+				+ 1;
+			gPendingSnapshots.erase(
+				gPendingSnapshots.begin(),
+				gPendingSnapshots.begin() + dropCount);
+		}
 		gPendingSnapshots.push_back(std::move(snapshot));
 		flushNow = (gPendingSnapshots.size() >= kSnapshotFlushBatch);
 	}
 
 	if (flushNow) {
-		crl::async([] {
-			flushCachedSnapshots();
-		});
+		if (!gFlushQueued.exchange(true)) {
+			crl::async([] {
+				flushCachedSnapshots();
+			});
+		}
 		return;
 	}
 	if (!gSnapshotFlushScheduled.exchange(true)) {
 		base::call_delayed(kSnapshotFlushDelay, [] {
 			gSnapshotFlushScheduled.store(false);
-			if (!gShuttingDown.load()) {
+			if (!gShuttingDown.load() && !gFlushQueued.exchange(true)) {
 				crl::async([] {
 					flushCachedSnapshots();
 				});
@@ -1797,6 +1876,9 @@ void cacheMessageSnapshot(not_null<HistoryItem*> item) {
 }
 
 void flushCachedSnapshots() {
+	const auto clearQueued = gsl::finally([] {
+		gFlushQueued.store(false);
+	});
 	if (gShuttingDown.load() || !HasPendingSnapshots()) {
 		return;
 	}
@@ -1804,8 +1886,29 @@ void flushCachedSnapshots() {
 	if (gShuttingDown.load() || !HasPendingSnapshots()) {
 		return;
 	}
-	if (const auto db = EnsureDatabaseLocked(true)) {
+	const auto db = EnsureDatabaseLocked(true);
+	if (!db) {
+		std::lock_guard pendingLock(gPendingMutex);
+		if (gPendingSnapshots.size() > kMaxPendingSnapshots) {
+			const auto excess = gPendingSnapshots.size()
+				- kMaxPendingSnapshots;
+			gPendingSnapshots.erase(
+				gPendingSnapshots.begin(),
+				gPendingSnapshots.begin() + excess);
+		}
+		return;
+	}
+	constexpr auto kMaxFlushPasses = 10;
+	for (auto pass = 0; pass < kMaxFlushPasses; ++pass) {
+		const auto beforeCount = PendingSnapshotCount();
+		if (beforeCount == 0 || gShuttingDown.load()) {
+			break;
+		}
 		FlushPendingSnapshotsLocked(db);
+		const auto afterCount = PendingSnapshotCount();
+		if (afterCount < kSnapshotFlushBatch || afterCount >= beforeCount) {
+			break;
+		}
 	}
 }
 
@@ -1962,7 +2065,11 @@ void PromoteCachedStmtLocked(
 					&& !r.mediaCacheJson.empty()) {
 					toCapture.push_back({
 						.recordId = existingId,
+						.userId = r.userId,
 						.generation = gen,
+						.dialogGeneration = DialogGenerationLocked(
+							r.userId,
+							r.dialogId),
 						.dialogId = r.dialogId,
 						.meta = DeserializeMetaJson(r.mediaMetaJson),
 						.mediaCacheJson = r.mediaCacheJson,
@@ -2029,7 +2136,11 @@ void PromoteCachedStmtLocked(
 				&& !r.mediaCacheJson.empty()) {
 				toCapture.push_back({
 					.recordId = recordId,
+					.userId = r.userId,
 					.generation = gen,
+					.dialogGeneration = DialogGenerationLocked(
+						r.userId,
+						r.dialogId),
 					.dialogId = r.dialogId,
 					.meta = DeserializeMetaJson(r.mediaMetaJson),
 					.mediaCacheJson = r.mediaCacheJson,
@@ -2049,9 +2160,43 @@ void DispatchPendingCaptures(
 		not_null<Main::Session*> session,
 		std::vector<PendingMediaCapture> &&toCapture,
 		int promotedCount) {
-	if (!toCapture.empty()) {
+	if (!toCapture.empty() && !gShuttingDown.load()) {
 		crl::on_main(session, [session, list = std::move(toCapture)]() mutable {
-			for (const auto &entry : list) {
+			auto validEntries = std::vector<PendingMediaCapture>();
+			validEntries.reserve(list.size());
+			{
+				std::lock_guard lock(gArchiveMutex);
+				if (gShuttingDown.load()) {
+					return;
+				}
+				const auto db = EnsureDatabaseLocked(false);
+				if (!db) {
+					return;
+				}
+				const auto currentGen = gGeneration.load();
+				Statement exists(
+					db,
+					"SELECT 1 FROM archived_messages "
+					"WHERE id = ?1 LIMIT 1;");
+				if (!exists.valid()) {
+					return;
+				}
+				for (auto &entry : list) {
+					if (entry.generation != currentGen
+						|| entry.dialogGeneration != DialogGenerationLocked(
+							entry.userId,
+							entry.dialogId)) {
+						continue;
+					}
+					sqlite3_reset(exists.get());
+					sqlite3_clear_bindings(exists.get());
+					sqlite3_bind_int64(exists.get(), 1, entry.recordId);
+					if (sqlite3_step(exists.get()) == SQLITE_ROW) {
+						validEntries.push_back(std::move(entry));
+					}
+				}
+			}
+			for (const auto &entry : validEntries) {
 				AyuArchiveMedia::captureFromCachedMeta(
 					entry.recordId,
 					entry.generation,
@@ -2363,6 +2508,7 @@ void removeFalseDeletedForLiveIds(
 		return;
 	}
 	auto removedCount = 0;
+	auto deletedRecordIds = std::vector<ID>();
 	{
 		std::lock_guard lock(gArchiveMutex);
 		const auto db = EnsureDatabaseLocked(false);
@@ -2391,7 +2537,7 @@ void removeFalseDeletedForLiveIds(
 		}
 		Statement sel(
 			db,
-			"SELECT media_path, thumb_path FROM archived_messages "
+			"SELECT id, media_path, thumb_path FROM archived_messages "
 			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
 			"AND kind = 0;");
 		Statement del(
@@ -2410,8 +2556,9 @@ void removeFalseDeletedForLiveIds(
 				sqlite3_bind_int64(sel.get(), 2, dialogId);
 				sqlite3_bind_int64(sel.get(), 3, msgId.bare);
 				while (sqlite3_step(sel.get()) == SQLITE_ROW) {
-					paths.push_back(ReadQString(sel.get(), 0));
+					deletedRecordIds.push_back(sqlite3_column_int64(sel.get(), 0));
 					paths.push_back(ReadQString(sel.get(), 1));
+					paths.push_back(ReadQString(sel.get(), 2));
 				}
 
 				sqlite3_reset(del.get());
@@ -2432,6 +2579,9 @@ void removeFalseDeletedForLiveIds(
 			PruneEmptyPeerLocked(db, userId, dialogId);
 			RefreshDialogHasDeletedLocked(db, userId, dialogId);
 		}
+	}
+	for (const auto recordId : deletedRecordIds) {
+		AyuArchiveMedia::cancelForRecord(recordId);
 	}
 	if (removedCount > 0) {
 		NotifyChanges();
@@ -3036,6 +3186,9 @@ std::vector<ChatEditRecord> getChatEditedMessages(
 }
 
 bool mayHaveDeletedMessages(ID userId, ID dialogId) {
+	if (gShuttingDown.load()) {
+		return false;
+	}
 	{
 		std::lock_guard lock(gDeletedDialogsMutex);
 		if (gDeletedDialogsLoaded) {
@@ -3043,25 +3196,41 @@ bool mayHaveDeletedMessages(ID userId, ID dialogId) {
 		}
 	}
 	std::lock_guard archiveLock(gArchiveMutex);
+	if (gShuttingDown.load()) {
+		return false;
+	}
 	{
 		std::lock_guard lock(gDeletedDialogsMutex);
 		if (gDeletedDialogsLoaded) {
 			return gDeletedDialogs.contains({ userId, dialogId });
 		}
 	}
+	if (!QFile::exists(DatabaseFilePath())) {
+		std::lock_guard lock(gDeletedDialogsMutex);
+		gDeletedDialogs.clear();
+		gDeletedDialogsLoaded = true;
+		return false;
+	}
+	const auto db = EnsureDatabaseLocked(false);
+	if (!db) {
+		return true;
+	}
+	Statement stmt(
+		db,
+		"SELECT DISTINCT user_id, dialog_id FROM archived_messages "
+		"WHERE kind = 0;");
+	if (!stmt.valid()) {
+		return true;
+	}
 	auto loaded = base::flat_set<std::pair<ID, ID>>();
-	if (const auto db = EnsureDatabaseLocked(false)) {
-		Statement stmt(
-			db,
-			"SELECT DISTINCT user_id, dialog_id FROM archived_messages "
-			"WHERE kind = 0;");
-		if (stmt.valid()) {
-			while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
-				loaded.emplace(
-					sqlite3_column_int64(stmt.get(), 0),
-					sqlite3_column_int64(stmt.get(), 1));
-			}
-		}
+	auto rc = SQLITE_OK;
+	while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+		loaded.emplace(
+			sqlite3_column_int64(stmt.get(), 0),
+			sqlite3_column_int64(stmt.get(), 1));
+	}
+	if (rc != SQLITE_DONE) {
+		return true;
 	}
 	std::lock_guard lock(gDeletedDialogsMutex);
 	gDeletedDialogs = std::move(loaded);
@@ -3203,6 +3372,7 @@ ArchiveStats getStats(std::optional<ID> userId) {
 }
 
 void removeDeletedMessage(ID userId, ID dialogId, ID messageId) {
+	auto deletedRecordIds = std::vector<ID>();
 	{
 		std::lock_guard lock(gArchiveMutex);
 		const auto db = EnsureDatabaseLocked(false);
@@ -3213,7 +3383,7 @@ void removeDeletedMessage(ID userId, ID dialogId, ID messageId) {
 		{
 			Statement sel(
 				db,
-				"SELECT media_path, thumb_path FROM archived_messages "
+				"SELECT id, media_path, thumb_path FROM archived_messages "
 				"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
 				"AND kind IN (0, 1);");
 			if (sel.valid()) {
@@ -3221,8 +3391,9 @@ void removeDeletedMessage(ID userId, ID dialogId, ID messageId) {
 				sqlite3_bind_int64(sel.get(), 2, dialogId);
 				sqlite3_bind_int64(sel.get(), 3, messageId);
 				while (sqlite3_step(sel.get()) == SQLITE_ROW) {
-					paths.push_back(ReadQString(sel.get(), 0));
+					deletedRecordIds.push_back(sqlite3_column_int64(sel.get(), 0));
 					paths.push_back(ReadQString(sel.get(), 1));
+					paths.push_back(ReadQString(sel.get(), 2));
 				}
 			}
 		}
@@ -3259,10 +3430,14 @@ void removeDeletedMessage(ID userId, ID dialogId, ID messageId) {
 		PruneEmptyPeerLocked(db, userId, dialogId);
 		RefreshDialogHasDeletedLocked(db, userId, dialogId);
 	}
+	for (const auto recordId : deletedRecordIds) {
+		AyuArchiveMedia::cancelForRecord(recordId);
+	}
 	NotifyChanges();
 }
 
 void removeEditedMessage(ID fakeId) {
+	AyuArchiveMedia::cancelForRecord(fakeId);
 	{
 		std::lock_guard lock(gArchiveMutex);
 		const auto db = EnsureDatabaseLocked(false);
@@ -3303,6 +3478,7 @@ void removeEditedMessage(ID fakeId) {
 }
 
 void clearDeletedMessages(ID userId, ID dialogId, ID topicId) {
+	auto deletedRecordIds = std::vector<ID>();
 	{
 		std::lock_guard lock(gArchiveMutex);
 		const auto db = EnsureDatabaseLocked(false);
@@ -3313,7 +3489,7 @@ void clearDeletedMessages(ID userId, ID dialogId, ID topicId) {
 		{
 			Statement sel(
 				db,
-				"SELECT media_path, thumb_path FROM archived_messages "
+				"SELECT id, media_path, thumb_path FROM archived_messages "
 				"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
 				"AND (topic_id = ?3 OR ?3 = 0);");
 			if (sel.valid()) {
@@ -3321,8 +3497,9 @@ void clearDeletedMessages(ID userId, ID dialogId, ID topicId) {
 				sqlite3_bind_int64(sel.get(), 2, dialogId);
 				sqlite3_bind_int64(sel.get(), 3, topicId);
 				while (sqlite3_step(sel.get()) == SQLITE_ROW) {
-					paths.push_back(ReadQString(sel.get(), 0));
+					deletedRecordIds.push_back(sqlite3_column_int64(sel.get(), 0));
 					paths.push_back(ReadQString(sel.get(), 1));
+					paths.push_back(ReadQString(sel.get(), 2));
 				}
 			}
 		}
@@ -3360,6 +3537,9 @@ void clearDeletedMessages(ID userId, ID dialogId, ID topicId) {
 		PruneEmptyPeerLocked(db, userId, dialogId);
 		RefreshDialogHasDeletedLocked(db, userId, dialogId);
 	}
+	for (const auto recordId : deletedRecordIds) {
+		AyuArchiveMedia::cancelForRecord(recordId);
+	}
 	NotifyChanges();
 }
 
@@ -3367,6 +3547,7 @@ void clearDialogArchive(ID userId, ID dialogId) {
 	AyuArchiveMedia::cancelForDialog(userId, dialogId);
 	{
 		std::lock_guard lock(gArchiveMutex);
+		BumpDialogGenerationLocked(userId, dialogId);
 		{
 			std::lock_guard pendingLock(gPendingMutex);
 			std::erase_if(gPendingSnapshots, [&](const CachedSnapshot &s) {
@@ -3393,25 +3574,20 @@ void clearDialogArchive(ID userId, ID dialogId) {
 				sqlite3_bind_int64(delCached.get(), 2, dialogId);
 				sqlite3_step(delCached.get());
 			}
-			Statement delPeer(
-				db,
-				"DELETE FROM peers WHERE user_id = ?1 AND dialog_id = ?2;");
-			if (delPeer.valid()) {
-				sqlite3_bind_int64(delPeer.get(), 1, userId);
-				sqlite3_bind_int64(delPeer.get(), 2, dialogId);
-				sqlite3_step(delPeer.get());
+			PruneEmptyPeerLocked(db, userId, dialogId);
+		} else {
+			const auto dir = mediaDirectory(userId, dialogId);
+			if (QDir(dir).exists()) {
+				QDir(dir).removeRecursively();
 			}
+			const auto accountDir = rootPath()
+				+ u"/media/"_q
+				+ QString::number(userId);
+			QDir(accountDir).rmdir(QString::number(dialogId));
+			QDir(rootPath() + u"/media"_q).rmdir(QString::number(userId));
 		}
-		const auto dir = mediaDirectory(userId, dialogId);
-		if (QDir(dir).exists()) {
-			QDir(dir).removeRecursively();
-		}
-		const auto accountDir = rootPath()
-			+ u"/media/"_q
-			+ QString::number(userId);
-		QDir(accountDir).rmdir(QString::number(dialogId));
-		QDir(rootPath() + u"/media"_q).rmdir(QString::number(userId));
 	}
+	AyuArchiveMedia::cancelForDialog(userId, dialogId);
 	NotifyChanges();
 }
 
@@ -3421,6 +3597,7 @@ void clearAll() {
 	AyuArchiveMedia::cancelAll();
 	{
 		std::lock_guard lock(gArchiveMutex);
+		gDialogGenerations.clear();
 		{
 			std::lock_guard pendingLock(gPendingMutex);
 			gPendingSnapshots.clear();
