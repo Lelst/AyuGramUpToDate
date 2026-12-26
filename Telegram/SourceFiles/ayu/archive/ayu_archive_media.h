@@ -9,6 +9,7 @@
 #include "ayu/data/entities.h"
 #include "data/data_msg_id.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -89,6 +90,6 @@ void restoreExpiredMedia(
 
 [[nodiscard]] TextWithEntities buildEditDiffText(
 	const TextWithEntities &oldText,
-	const QString &newerText);
+	const std::optional<QString> &newerText);
 
 } // namespace AyuArchiveMedia

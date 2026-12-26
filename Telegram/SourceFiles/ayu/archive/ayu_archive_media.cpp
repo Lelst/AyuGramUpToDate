@@ -3012,19 +3012,30 @@ void AppendStyledSegment(
 
 TextWithEntities buildEditDiffText(
 		const TextWithEntities &oldText,
-		const QString &newerText) {
+		const std::optional<QString> &newerText) {
 	constexpr auto kMaxDiffTokens = 500;
 	constexpr auto kInlineMaxLength = 160;
 	constexpr auto kInlineMinOverlapPct = 35;
 	constexpr auto kBeforeAfterMinOverlapPct = 25;
-	if (oldText.text.isEmpty()
-		|| newerText.isEmpty()
-		|| oldText.text == newerText) {
+	if (!newerText.has_value() || oldText.text == *newerText) {
 		return oldText;
+	}
+	const auto &targetText = *newerText;
+	if (targetText.isEmpty()) {
+		auto result = tr::marked();
+		AppendStyledSegment(result, oldText.text, true);
+		return result;
+	}
+	if (oldText.text.isEmpty()) {
+		auto result = Ui::Text::Italic(
+			tr::ayu_EditDiffAfter(tr::now) + u":"_q);
+		result.append(u"\n"_q);
+		AppendStyledSegment(result, targetText, false);
+		return result;
 	}
 
 	const auto a = TokenizeForDiff(oldText.text);
-	const auto b = TokenizeForDiff(newerText);
+	const auto b = TokenizeForDiff(targetText);
 	const auto n = int(a.size());
 	const auto m = int(b.size());
 	const auto lcsSkipped = (n == 0
@@ -3093,16 +3104,16 @@ TextWithEntities buildEditDiffText(
 		}
 	}
 
-	const auto maxLen = std::max(oldText.text.size(), newerText.size());
+	const auto maxLen = std::max(oldText.text.size(), targetText.size());
 	const auto overlapPct = (maxLen > 0)
 		? int((matchedChars * 100) / maxLen)
 		: 0;
 
 	const auto useInline = !lcsSkipped
 		&& !oldText.text.contains(QChar('\n'))
-		&& !newerText.contains(QChar('\n'))
+		&& !targetText.contains(QChar('\n'))
 		&& oldText.text.size() <= kInlineMaxLength
-		&& newerText.size() <= kInlineMaxLength
+		&& targetText.size() <= kInlineMaxLength
 		&& hunkCount >= 1
 		&& hunkCount <= 2
 		&& overlapPct >= kInlineMinOverlapPct;
@@ -3153,8 +3164,8 @@ TextWithEntities buildEditDiffText(
 		before = BuildHighlightedSide(a, removedMask, true);
 		after = BuildHighlightedSide(b, addedMask, false);
 	} else {
-		before = { oldText.text };
-		after = { newerText };
+		before = oldText;
+		after = tr::marked(targetText);
 	}
 
 	auto result = Ui::Text::Italic(tr::ayu_EditDiffBefore(tr::now) + u":"_q);
