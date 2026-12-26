@@ -13,6 +13,7 @@
 #include "ayu/utils/ayu_mapper.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "base/call_delayed.h"
+#include "base/flat_map.h"
 #include "base/flat_set.h"
 #include "base/unixtime.h"
 #include "data/data_channel.h"
@@ -48,6 +49,7 @@ namespace {
 
 constexpr auto kSchemaVersion = 3;
 constexpr auto kSnapshotFlushBatch = size_t(100);
+constexpr auto kMaxPendingSnapshots = size_t(2000);
 constexpr auto kMaxCachedPerDialog = 5000;
 constexpr auto kSnapshotFlushDelay = crl::time(1200);
 
@@ -141,6 +143,24 @@ void RemoveDialogFromDeletedCache(ID userId, ID dialogId) {
 	}
 }
 
+[[nodiscard]] bool ExecSql(sqlite3 *db, const char *sql) {
+	char *error = nullptr;
+	const auto rc = sqlite3_exec(db, sql, nullptr, nullptr, &error);
+	if (rc != SQLITE_OK) {
+		LOG(("AyuArchive: SQL error: %1")
+			.arg(error ? QString::fromUtf8(error) : u"unknown"_q));
+		sqlite3_free(error);
+		return false;
+	}
+	return true;
+}
+
+void ExecPragma(sqlite3 *db, const char *sql) {
+	if (!ExecSql(db, sql)) {
+		LOG(("AyuArchive: Pragma failed: %1").arg(QString::fromLatin1(sql)));
+	}
+}
+
 class Statement final {
 public:
 	Statement(sqlite3 *db, const char *sql);
@@ -153,6 +173,23 @@ public:
 
 private:
 	sqlite3_stmt *_stmt = nullptr;
+
+};
+
+class Transaction final {
+public:
+	explicit Transaction(sqlite3 *db);
+	Transaction(const Transaction &) = delete;
+	Transaction &operator=(const Transaction &) = delete;
+	~Transaction();
+
+	[[nodiscard]] bool active() const;
+	[[nodiscard]] bool commit();
+
+private:
+	sqlite3 *_db = nullptr;
+	bool _active = false;
+	bool _committed = false;
 
 };
 
@@ -179,6 +216,42 @@ bool Statement::valid() const {
 
 sqlite3_stmt *Statement::get() const {
 	return _stmt;
+}
+
+Transaction::Transaction(sqlite3 *db)
+: _db(db) {
+	if (_db) {
+		_active = ExecSql(_db, "BEGIN IMMEDIATE;");
+	}
+}
+
+Transaction::~Transaction() {
+	if (_db && _active && !_committed && !sqlite3_get_autocommit(_db)) {
+		if (!ExecSql(_db, "ROLLBACK;")) {
+			LOG(("AyuArchive: Failed to rollback transaction"));
+		}
+	}
+}
+
+bool Transaction::active() const {
+	return _active;
+}
+
+bool Transaction::commit() {
+	if (!_db || !_active) {
+		return false;
+	}
+	if (ExecSql(_db, "COMMIT;")) {
+		_committed = true;
+		return true;
+	}
+	if (!sqlite3_get_autocommit(_db)) {
+		if (!ExecSql(_db, "ROLLBACK;")) {
+			LOG(("AyuArchive: Failed to rollback after COMMIT error"));
+		}
+	}
+	_active = false;
+	return false;
 }
 
 void RefreshDialogHasDeletedLocked(sqlite3 *db, ID userId, ID dialogId) {
@@ -271,24 +344,6 @@ void BindBlob(sqlite3_stmt *stmt, int index, const std::vector<char> &value) {
 
 [[nodiscard]] QString DatabaseFilePath() {
 	return rootPath() + u"/archive.db"_q;
-}
-
-[[nodiscard]] bool ExecSql(sqlite3 *db, const char *sql) {
-	char *error = nullptr;
-	const auto rc = sqlite3_exec(db, sql, nullptr, nullptr, &error);
-	if (rc != SQLITE_OK) {
-		LOG(("AyuArchive: SQL error: %1")
-			.arg(error ? QString::fromUtf8(error) : u"unknown"_q));
-		sqlite3_free(error);
-		return false;
-	}
-	return true;
-}
-
-void ExecPragma(sqlite3 *db, const char *sql) {
-	if (!ExecSql(db, sql)) {
-		LOG(("AyuArchive: Pragma failed: %1").arg(QString::fromLatin1(sql)));
-	}
 }
 
 [[nodiscard]] int ReadSchemaVersionLocked(sqlite3 *db) {
@@ -584,8 +639,28 @@ void UpsertPeerLocked(sqlite3 *db, ID userId, not_null<PeerData*> peer) {
 	return settings.archiveGroups();
 }
 
+void RestorePendingSnapshots(std::vector<CachedSnapshot> &&batch) {
+	if (batch.empty() || gShuttingDown.load()) {
+		return;
+	}
+	std::lock_guard lock(gPendingMutex);
+	batch.insert(
+		batch.end(),
+		std::make_move_iterator(gPendingSnapshots.begin()),
+		std::make_move_iterator(gPendingSnapshots.end()));
+	if (batch.size() > kMaxPendingSnapshots) {
+		const auto excess = batch.size() - kMaxPendingSnapshots;
+		batch.erase(batch.begin(), batch.begin() + excess);
+	}
+	gPendingSnapshots = std::move(batch);
+}
+
 void FlushPendingSnapshotsLocked(sqlite3 *db) {
-	if (!db) {
+	if (!db || !HasPendingSnapshots()) {
+		return;
+	}
+	auto tx = Transaction(db);
+	if (!tx.active()) {
 		return;
 	}
 	auto batch = std::vector<CachedSnapshot>();
@@ -598,10 +673,15 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 		gPendingSnapshots.clear();
 	}
 
-	if (!ExecSql(db, "BEGIN IMMEDIATE;")) {
-		return;
-	}
-
+	Statement upsertPeer(
+		db,
+		"INSERT INTO peers (user_id, dialog_id, peer_type, title, username, updated_at) "
+		"VALUES (?1, ?2, ?3, ?4, ?5, ?6) "
+		"ON CONFLICT(user_id, dialog_id) DO UPDATE SET "
+		"peer_type = excluded.peer_type, "
+		"title = CASE WHEN excluded.title != '' THEN excluded.title ELSE peers.title END, "
+		"username = CASE WHEN excluded.username != '' THEN excluded.username ELSE peers.username END, "
+		"updated_at = excluded.updated_at;");
 	Statement upsertCache(
 		db,
 		"INSERT INTO cached_messages ("
@@ -639,30 +719,65 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 		"media_cache = excluded.media_cache, "
 		"updated_at = excluded.updated_at, "
 		"sublist_peer_id = excluded.sublist_peer_id;");
+	if (!upsertCache.valid()) {
+		RestorePendingSnapshots(std::move(batch));
+		return;
+	}
 
-	auto touchedDialogs = base::flat_set<std::pair<ID, ID>>();
+	struct PeerUpsert {
+		int peerType = 0;
+		QString title;
+		QString username;
+	};
+	auto uniquePeers = base::flat_map<std::pair<ID, ID>, PeerUpsert>();
+	const auto collectPeer = [&](
+			ID userId,
+			ID dialogId,
+			int peerType,
+			const QString &title,
+			const QString &username) {
+		auto &entry = uniquePeers[{ userId, dialogId }];
+		entry.peerType = peerType;
+		if (!title.isEmpty()) {
+			entry.title = title;
+		}
+		if (!username.isEmpty()) {
+			entry.username = username;
+		}
+	};
 	for (const auto &s : batch) {
-		UpsertPeerByFieldsLocked(
-			db,
-			s.userId,
-			s.dialogId,
-			s.peerType,
-			s.peerTitle,
-			s.peerUsername);
+		collectPeer(s.userId, s.dialogId, s.peerType, s.peerTitle, s.peerUsername);
 		if (s.senderDialogId != 0
 			&& s.senderDialogId != s.dialogId
 			&& (!s.senderTitle.isEmpty() || !s.senderUsername.isEmpty())) {
-			UpsertPeerByFieldsLocked(
-				db,
+			collectPeer(
 				s.userId,
 				s.senderDialogId,
 				s.senderPeerType,
 				s.senderTitle,
 				s.senderUsername);
 		}
-		if (!upsertCache.valid()) {
-			continue;
+	}
+	if (upsertPeer.valid()) {
+		const auto now = base::unixtime::now();
+		for (const auto &[key, info] : uniquePeers) {
+			sqlite3_reset(upsertPeer.get());
+			sqlite3_clear_bindings(upsertPeer.get());
+			sqlite3_bind_int64(upsertPeer.get(), 1, key.first);
+			sqlite3_bind_int64(upsertPeer.get(), 2, key.second);
+			sqlite3_bind_int(upsertPeer.get(), 3, info.peerType);
+			BindQString(upsertPeer.get(), 4, info.title);
+			BindQString(upsertPeer.get(), 5, info.username);
+			sqlite3_bind_int64(upsertPeer.get(), 6, now);
+			if (sqlite3_step(upsertPeer.get()) != SQLITE_DONE) {
+				RestorePendingSnapshots(std::move(batch));
+				return;
+			}
 		}
+	}
+
+	auto touchedDialogs = base::flat_set<std::pair<ID, ID>>();
+	for (const auto &s : batch) {
 		sqlite3_reset(upsertCache.get());
 		sqlite3_clear_bindings(upsertCache.get());
 		sqlite3_bind_int64(upsertCache.get(), 1, s.userId);
@@ -693,7 +808,10 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 		BindText(upsertCache.get(), 26, s.mediaCacheJson);
 		sqlite3_bind_int(upsertCache.get(), 27, s.updatedAt);
 		sqlite3_bind_int64(upsertCache.get(), 28, s.sublistPeerId);
-		sqlite3_step(upsertCache.get());
+		if (sqlite3_step(upsertCache.get()) != SQLITE_DONE) {
+			RestorePendingSnapshots(std::move(batch));
+			return;
+		}
 		touchedDialogs.emplace(s.userId, s.dialogId);
 	}
 
@@ -717,7 +835,9 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 		}
 	}
 
-	(void)ExecSql(db, "COMMIT;");
+	if (!tx.commit()) {
+		RestorePendingSnapshots(std::move(batch));
+	}
 }
 
 [[nodiscard]] std::string SerializeMetaJson(const MediaMeta &meta) {
@@ -1603,6 +1723,7 @@ void PromoteCachedStmtLocked(
 		sqlite3_stmt *selStmt,
 		uint64 gen,
 		std::vector<PendingMediaCapture> &toCapture,
+		base::flat_set<std::pair<ID, ID>> &markedDialogs,
 		int &promotedCount) {
 	struct RowToPromote {
 		ID userId = 0;
@@ -1740,7 +1861,7 @@ void PromoteCachedStmtLocked(
 					continue;
 				}
 				++promotedCount;
-				MarkDialogHasDeleted(r.userId, r.dialogId);
+				markedDialogs.emplace(r.userId, r.dialogId);
 				if (existingPath.empty()
 					&& !stripMedia
 					&& r.mediaKind != int(MediaKind::None)
@@ -1807,7 +1928,7 @@ void PromoteCachedStmtLocked(
 		if (sqlite3_step(ins.get()) == SQLITE_DONE) {
 			const auto recordId = sqlite3_last_insert_rowid(db);
 			++promotedCount;
-			MarkDialogHasDeleted(r.userId, r.dialogId);
+			markedDialogs.emplace(r.userId, r.dialogId);
 			if (recordId > 0
 				&& !stripMedia
 				&& r.mediaKind != int(MediaKind::None)
@@ -1880,7 +2001,11 @@ void promoteCachedNonChannelMessages(
 		if (!sel.valid()) {
 			return;
 		}
-		const auto inTx = ExecSql(db, "BEGIN IMMEDIATE;");
+		auto tx = Transaction(db);
+		if (!tx.active()) {
+			return;
+		}
+		auto markedDialogs = base::flat_set<std::pair<ID, ID>>();
 		for (const auto msgId : messageIds) {
 			if (!IsServerMsgId(msgId)) {
 				continue;
@@ -1895,10 +2020,14 @@ void promoteCachedNonChannelMessages(
 				sel.get(),
 				gen,
 				toCapture,
+				markedDialogs,
 				promotedCount);
 		}
-		if (inTx) {
-			(void)ExecSql(db, "COMMIT;");
+		if (!tx.commit()) {
+			return;
+		}
+		for (const auto &[uid, did] : markedDialogs) {
+			MarkDialogHasDeleted(uid, did);
 		}
 	}
 	DispatchPendingCaptures(session, std::move(toCapture), promotedCount);
@@ -1931,7 +2060,11 @@ void promoteCachedChannelMessages(
 		if (!sel.valid()) {
 			return;
 		}
-		const auto inTx = ExecSql(db, "BEGIN IMMEDIATE;");
+		auto tx = Transaction(db);
+		if (!tx.active()) {
+			return;
+		}
+		auto markedDialogs = base::flat_set<std::pair<ID, ID>>();
 		for (const auto msgId : messageIds) {
 			if (!IsServerMsgId(msgId)) {
 				continue;
@@ -1947,10 +2080,14 @@ void promoteCachedChannelMessages(
 				sel.get(),
 				gen,
 				toCapture,
+				markedDialogs,
 				promotedCount);
 		}
-		if (inTx) {
-			(void)ExecSql(db, "COMMIT;");
+		if (!tx.commit()) {
+			return;
+		}
+		for (const auto &[uid, did] : markedDialogs) {
+			MarkDialogHasDeleted(uid, did);
 		}
 	}
 	DispatchPendingCaptures(session, std::move(toCapture), promotedCount);
@@ -1986,16 +2123,24 @@ void promoteCachedUpTill(
 		sqlite3_bind_int64(sel.get(), 1, userId);
 		sqlite3_bind_int64(sel.get(), 2, dialogId);
 		sqlite3_bind_int(sel.get(), 3, availableMinId.bare);
-		const auto inTx = ExecSql(db, "BEGIN IMMEDIATE;");
+		auto tx = Transaction(db);
+		if (!tx.active()) {
+			return;
+		}
+		auto markedDialogs = base::flat_set<std::pair<ID, ID>>();
 		PromoteCachedStmtLocked(
 			db,
 			session,
 			sel.get(),
 			gen,
 			toCapture,
+			markedDialogs,
 			promotedCount);
-		if (inTx) {
-			(void)ExecSql(db, "COMMIT;");
+		if (!tx.commit()) {
+			return;
+		}
+		for (const auto &[uid, did] : markedDialogs) {
+			MarkDialogHasDeleted(uid, did);
 		}
 	}
 	DispatchPendingCaptures(session, std::move(toCapture), promotedCount);
@@ -2092,7 +2237,10 @@ void removeFalseDeletedForLiveIds(
 		}
 
 		auto paths = std::vector<QString>();
-		const auto inTx = ExecSql(db, "BEGIN IMMEDIATE;");
+		auto tx = Transaction(db);
+		if (!tx.active()) {
+			return;
+		}
 		Statement sel(
 			db,
 			"SELECT media_path, thumb_path FROM archived_messages "
@@ -2128,8 +2276,8 @@ void removeFalseDeletedForLiveIds(
 				}
 			}
 		}
-		if (inTx) {
-			(void)ExecSql(db, "COMMIT;");
+		if (!tx.commit()) {
+			return;
 		}
 		if (removedCount > 0) {
 			RemoveUnreferencedFilesLocked(db, paths);
