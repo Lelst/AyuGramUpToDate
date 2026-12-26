@@ -46,10 +46,18 @@
 namespace AyuArchive {
 namespace {
 
-constexpr auto kSchemaVersion = 2;
+constexpr auto kSchemaVersion = 3;
 constexpr auto kSnapshotFlushBatch = size_t(100);
 constexpr auto kMaxCachedPerDialog = 5000;
 constexpr auto kSnapshotFlushDelay = crl::time(1200);
+
+constexpr auto kSelectCachedColumns =
+	"user_id, dialog_id, peer_type, message_id, grouped_id, "
+	"peer_id, from_id, topic_id, date, flags, edit_date, views, "
+	"post_author, text, text_entities, media_kind, mime_type, "
+	"file_name, media_width, media_height, media_duration, "
+	"media_size, ttl_seconds, is_view_once, media_meta, media_cache, "
+	"sublist_peer_id";
 
 struct CachedSnapshot {
 	ID userId = 0;
@@ -66,6 +74,7 @@ struct CachedSnapshot {
 	ID peerIdRaw = 0;
 	ID fromIdRaw = 0;
 	ID topicId = 0;
+	ID sublistPeerId = 0;
 	int date = 0;
 	int flags = 0;
 	int editDate = 0;
@@ -282,7 +291,46 @@ void ExecPragma(sqlite3 *db, const char *sql) {
 	}
 }
 
+[[nodiscard]] int ReadSchemaVersionLocked(sqlite3 *db) {
+	sqlite3_stmt *stmt = nullptr;
+	const auto rc = sqlite3_prepare_v2(
+		db,
+		"SELECT version FROM schema_version WHERE id = 1 LIMIT 1;",
+		-1,
+		&stmt,
+		nullptr);
+	if (rc != SQLITE_OK || !stmt) {
+		return 0;
+	}
+	const auto guard = gsl::finally([&] {
+		sqlite3_finalize(stmt);
+	});
+	return (sqlite3_step(stmt) == SQLITE_ROW)
+		? sqlite3_column_int(stmt, 0)
+		: 0;
+}
+
+[[nodiscard]] bool HasColumnLocked(
+		sqlite3 *db,
+		const char *table,
+		const char *column) {
+	const auto sql = std::string("PRAGMA table_info(") + table + ");";
+	Statement stmt(db, sql.c_str());
+	if (!stmt.valid()) {
+		return false;
+	}
+	while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+		if (ReadText(stmt.get(), 1) == column) {
+			return true;
+		}
+	}
+	return false;
+}
+
 [[nodiscard]] bool CreateSchema(sqlite3 *db) {
+	if (ReadSchemaVersionLocked(db) >= kSchemaVersion) {
+		return true;
+	}
 	const char *schemaSql = R"SQL(
 		CREATE TABLE IF NOT EXISTS schema_version (
 			id INTEGER PRIMARY KEY,
@@ -326,7 +374,8 @@ void ExecPragma(sqlite3 *db, const char *sql) {
 			media_size INTEGER NOT NULL,
 			ttl_seconds INTEGER NOT NULL,
 			is_view_once INTEGER NOT NULL,
-			media_meta TEXT NOT NULL
+			media_meta TEXT NOT NULL,
+			sublist_peer_id INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE INDEX IF NOT EXISTS idx_archive_deleted_lookup
 			ON archived_messages (user_id, dialog_id, kind, topic_id, message_id);
@@ -366,15 +415,41 @@ void ExecPragma(sqlite3 *db, const char *sql) {
 			media_meta TEXT NOT NULL,
 			media_cache TEXT NOT NULL,
 			updated_at INTEGER NOT NULL,
+			sublist_peer_id INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (user_id, dialog_id, message_id)
 		);
 		CREATE INDEX IF NOT EXISTS idx_cached_nonchannel_lookup
 			ON cached_messages (user_id, message_id, peer_type);
 		CREATE INDEX IF NOT EXISTS idx_cached_dialog_date
 			ON cached_messages (user_id, dialog_id, message_id);
-		INSERT OR REPLACE INTO schema_version (id, version) VALUES (1, 2);
 	)SQL";
-	return ExecSql(db, schemaSql);
+	if (!ExecSql(db, schemaSql)) {
+		return false;
+	}
+	if (!HasColumnLocked(db, "archived_messages", "sublist_peer_id")) {
+		if (!ExecSql(
+				db,
+				"ALTER TABLE archived_messages "
+				"ADD COLUMN sublist_peer_id INTEGER NOT NULL DEFAULT 0;")) {
+			return false;
+		}
+	}
+	if (!HasColumnLocked(db, "cached_messages", "sublist_peer_id")) {
+		if (!ExecSql(
+				db,
+				"ALTER TABLE cached_messages "
+				"ADD COLUMN sublist_peer_id INTEGER NOT NULL DEFAULT 0;")) {
+			return false;
+		}
+	}
+	Statement ver(
+		db,
+		"INSERT OR REPLACE INTO schema_version (id, version) VALUES (1, ?1);");
+	if (!ver.valid()) {
+		return false;
+	}
+	sqlite3_bind_int(ver.get(), 1, kSchemaVersion);
+	return (sqlite3_step(ver.get()) == SQLITE_DONE);
 }
 
 void CloseLocked(bool checkpoint) {
@@ -443,8 +518,8 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 }
 
 [[nodiscard]] int PeerTypeForPeer(not_null<PeerData*> peer) {
-	if (peer->asChannel()) {
-		return 2;
+	if (const auto channel = peer->asChannel()) {
+		return channel->isMegagroup() ? 3 : 2;
 	} else if (peer->asChat()) {
 		return 1;
 	}
@@ -534,10 +609,10 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 		"from_id, topic_id, date, flags, edit_date, views, post_author, "
 		"text, text_entities, media_kind, mime_type, file_name, media_width, "
 		"media_height, media_duration, media_size, ttl_seconds, is_view_once, "
-		"media_meta, media_cache, updated_at"
+		"media_meta, media_cache, updated_at, sublist_peer_id"
 		") VALUES ("
 		"?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, "
-		"?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27"
+		"?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28"
 		") ON CONFLICT(user_id, dialog_id, message_id) DO UPDATE SET "
 		"peer_type = excluded.peer_type, "
 		"grouped_id = excluded.grouped_id, "
@@ -562,7 +637,8 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 		"is_view_once = excluded.is_view_once, "
 		"media_meta = excluded.media_meta, "
 		"media_cache = excluded.media_cache, "
-		"updated_at = excluded.updated_at;");
+		"updated_at = excluded.updated_at, "
+		"sublist_peer_id = excluded.sublist_peer_id;");
 
 	auto touchedDialogs = base::flat_set<std::pair<ID, ID>>();
 	for (const auto &s : batch) {
@@ -616,6 +692,7 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 		BindText(upsertCache.get(), 25, s.mediaMetaJson);
 		BindText(upsertCache.get(), 26, s.mediaCacheJson);
 		sqlite3_bind_int(upsertCache.get(), 27, s.updatedAt);
+		sqlite3_bind_int64(upsertCache.get(), 28, s.sublistPeerId);
 		sqlite3_step(upsertCache.get());
 		touchedDialogs.emplace(s.userId, s.dialogId);
 	}
@@ -851,7 +928,12 @@ void PruneEmptyPeerLocked(sqlite3 *db, ID userId, ID dialogId) {
 	const auto peer = item->history()->peer;
 	const auto userId = SessionUserId(&item->history()->session());
 	const auto dialogId = getDialogIdFromPeer(peer);
-	const auto topicId = item->topic() ? item->topicRootId().bare : ID(0);
+	const auto topicId = item->history()->isForum()
+		? item->topicRootId().bare
+		: ID(0);
+	const auto sublistPeerId = peer->isSelf()
+		? ID(item->sublistPeerId().value)
+		: ID(0);
 	const auto editDate = [&] {
 		if (const auto edited = item->Get<HistoryMessageEdited>()) {
 			return int(edited->date);
@@ -874,10 +956,11 @@ void PruneEmptyPeerLocked(sqlite3 *db, ID userId, ID dialogId) {
 		"message_id, date, flags, edit_date, views, post_author, "
 		"entity_create_date, text, text_entities, media_kind, media_path, "
 		"thumb_path, mime_type, file_name, media_width, media_height, "
-		"media_duration, media_size, ttl_seconds, is_view_once, media_meta"
+		"media_duration, media_size, ttl_seconds, is_view_once, media_meta, "
+		"sublist_peer_id"
 		") VALUES ("
 		"?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, "
-		"?15, ?16, ?17, '', '', ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26);");
+		"?15, ?16, ?17, '', '', ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27);");
 	if (!stmt.valid()) {
 		return 0;
 	}
@@ -911,6 +994,7 @@ void PruneEmptyPeerLocked(sqlite3 *db, ID userId, ID dialogId) {
 	sqlite3_bind_int(stmt.get(), 24, meta.ttlSeconds);
 	sqlite3_bind_int(stmt.get(), 25, meta.isViewOnce ? 1 : 0);
 	BindText(stmt.get(), 26, metaJson);
+	sqlite3_bind_int64(stmt.get(), 27, sublistPeerId);
 
 	if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
 		LOG(("AyuArchive: Failed to insert archived message: %1")
@@ -1407,7 +1491,12 @@ void cacheMessageSnapshot(not_null<HistoryItem*> item) {
 	snapshot.groupedId = item->groupId().raw();
 	snapshot.peerIdRaw = peer->id.value & PeerId::kChatTypeMask;
 	snapshot.fromIdRaw = from->id.value & PeerId::kChatTypeMask;
-	snapshot.topicId = item->topic() ? item->topicRootId().bare : ID(0);
+	snapshot.topicId = item->history()->isForum()
+		? item->topicRootId().bare
+		: ID(0);
+	snapshot.sublistPeerId = peer->isSelf()
+		? ID(item->sublistPeerId().value)
+		: ID(0);
 	snapshot.date = item->date();
 	snapshot.flags = AyuMapper::mapItemFlagsToMTPFlags(item);
 	snapshot.editDate = [&] {
@@ -1479,6 +1568,7 @@ namespace {
 
 void PromoteCachedStmtLocked(
 		sqlite3 *db,
+		not_null<Main::Session*> session,
 		sqlite3_stmt *selStmt,
 		uint64 gen,
 		std::vector<PendingMediaCapture> &toCapture,
@@ -1492,6 +1582,7 @@ void PromoteCachedStmtLocked(
 		ID peerIdRaw = 0;
 		ID fromIdRaw = 0;
 		ID topicId = 0;
+		ID sublistPeerId = 0;
 		int date = 0;
 		int flags = 0;
 		int editDate = 0;
@@ -1540,6 +1631,7 @@ void PromoteCachedStmtLocked(
 		r.isViewOnce = sqlite3_column_int(selStmt, 23);
 		r.mediaMetaJson = ReadText(selStmt, 24);
 		r.mediaCacheJson = ReadText(selStmt, 25);
+		r.sublistPeerId = sqlite3_column_int64(selStmt, 26);
 		rows.push_back(std::move(r));
 	}
 	if (rows.empty()) {
@@ -1558,10 +1650,11 @@ void PromoteCachedStmtLocked(
 		"message_id, date, flags, edit_date, views, post_author, "
 		"entity_create_date, text, text_entities, media_kind, media_path, "
 		"thumb_path, mime_type, file_name, media_width, media_height, "
-		"media_duration, media_size, ttl_seconds, is_view_once, media_meta"
+		"media_duration, media_size, ttl_seconds, is_view_once, media_meta, "
+		"sublist_peer_id"
 		") VALUES ("
 		"?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, "
-		"?15, ?16, ?17, '', '', ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26);");
+		"?15, ?16, ?17, '', '', ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27);");
 	Statement del(
 		db,
 		"DELETE FROM cached_messages "
@@ -1572,7 +1665,22 @@ void PromoteCachedStmtLocked(
 
 	const auto now = base::unixtime::now();
 	for (const auto &r : rows) {
-		if (!IsPeerTypeArchiveAllowed(r.peerType)) {
+		auto effectivePeerType = r.peerType;
+		if (effectivePeerType == 2 && r.dialogId < 0) {
+			if (const auto channel = session->data().channelLoaded(
+					ChannelId(uint64(-r.dialogId)))) {
+				if (channel->isMegagroup()) {
+					effectivePeerType = 3;
+				}
+			}
+		}
+		if (!IsPeerTypeArchiveAllowed(effectivePeerType)) {
+			sqlite3_reset(del.get());
+			sqlite3_clear_bindings(del.get());
+			sqlite3_bind_int64(del.get(), 1, r.userId);
+			sqlite3_bind_int64(del.get(), 2, r.dialogId);
+			sqlite3_bind_int(del.get(), 3, r.messageId);
+			sqlite3_step(del.get());
 			continue;
 		}
 		sqlite3_reset(exists.get());
@@ -1621,6 +1729,7 @@ void PromoteCachedStmtLocked(
 		sqlite3_bind_int(ins.get(), 24, r.ttlSeconds);
 		sqlite3_bind_int(ins.get(), 25, r.isViewOnce);
 		BindText(ins.get(), 26, r.mediaMetaJson);
+		sqlite3_bind_int64(ins.get(), 27, r.sublistPeerId);
 		if (sqlite3_step(ins.get()) == SQLITE_DONE) {
 			const auto recordId = sqlite3_last_insert_rowid(db);
 			++promotedCount;
@@ -1689,15 +1798,11 @@ void promoteCachedNonChannelMessages(
 		}
 		FlushPendingSnapshotsLocked(db);
 		const auto gen = gGeneration.load();
-		Statement sel(
-			db,
-			"SELECT user_id, dialog_id, peer_type, message_id, grouped_id, "
-			"peer_id, from_id, topic_id, date, flags, edit_date, views, "
-			"post_author, text, text_entities, media_kind, mime_type, "
-			"file_name, media_width, media_height, media_duration, "
-			"media_size, ttl_seconds, is_view_once, media_meta, media_cache "
-			"FROM cached_messages "
-			"WHERE user_id = ?1 AND message_id = ?2 AND peer_type IN (0, 1);");
+		const auto sql = std::string("SELECT ")
+			+ kSelectCachedColumns
+			+ " FROM cached_messages "
+			  "WHERE user_id = ?1 AND message_id = ?2 AND peer_type IN (0, 1);";
+		Statement sel(db, sql.c_str());
 		if (!sel.valid()) {
 			return;
 		}
@@ -1710,7 +1815,13 @@ void promoteCachedNonChannelMessages(
 			sqlite3_clear_bindings(sel.get());
 			sqlite3_bind_int64(sel.get(), 1, userId);
 			sqlite3_bind_int(sel.get(), 2, msgId.bare);
-			PromoteCachedStmtLocked(db, sel.get(), gen, toCapture, promotedCount);
+			PromoteCachedStmtLocked(
+				db,
+				session,
+				sel.get(),
+				gen,
+				toCapture,
+				promotedCount);
 		}
 		if (inTx) {
 			(void)ExecSql(db, "COMMIT;");
@@ -1738,15 +1849,11 @@ void promoteCachedChannelMessages(
 		}
 		FlushPendingSnapshotsLocked(db);
 		const auto gen = gGeneration.load();
-		Statement sel(
-			db,
-			"SELECT user_id, dialog_id, peer_type, message_id, grouped_id, "
-			"peer_id, from_id, topic_id, date, flags, edit_date, views, "
-			"post_author, text, text_entities, media_kind, mime_type, "
-			"file_name, media_width, media_height, media_duration, "
-			"media_size, ttl_seconds, is_view_once, media_meta, media_cache "
-			"FROM cached_messages "
-			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3;");
+		const auto sql = std::string("SELECT ")
+			+ kSelectCachedColumns
+			+ " FROM cached_messages "
+			  "WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3;";
+		Statement sel(db, sql.c_str());
 		if (!sel.valid()) {
 			return;
 		}
@@ -1760,7 +1867,13 @@ void promoteCachedChannelMessages(
 			sqlite3_bind_int64(sel.get(), 1, userId);
 			sqlite3_bind_int64(sel.get(), 2, dialogId);
 			sqlite3_bind_int(sel.get(), 3, msgId.bare);
-			PromoteCachedStmtLocked(db, sel.get(), gen, toCapture, promotedCount);
+			PromoteCachedStmtLocked(
+				db,
+				session,
+				sel.get(),
+				gen,
+				toCapture,
+				promotedCount);
 		}
 		if (inTx) {
 			(void)ExecSql(db, "COMMIT;");
@@ -1788,15 +1901,11 @@ void promoteCachedUpTill(
 		}
 		FlushPendingSnapshotsLocked(db);
 		const auto gen = gGeneration.load();
-		Statement sel(
-			db,
-			"SELECT user_id, dialog_id, peer_type, message_id, grouped_id, "
-			"peer_id, from_id, topic_id, date, flags, edit_date, views, "
-			"post_author, text, text_entities, media_kind, mime_type, "
-			"file_name, media_width, media_height, media_duration, "
-			"media_size, ttl_seconds, is_view_once, media_meta, media_cache "
-			"FROM cached_messages "
-			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id < ?3;");
+		const auto sql = std::string("SELECT ")
+			+ kSelectCachedColumns
+			+ " FROM cached_messages "
+			  "WHERE user_id = ?1 AND dialog_id = ?2 AND message_id < ?3;";
+		Statement sel(db, sql.c_str());
 		if (!sel.valid()) {
 			return;
 		}
@@ -1804,7 +1913,13 @@ void promoteCachedUpTill(
 		sqlite3_bind_int64(sel.get(), 2, dialogId);
 		sqlite3_bind_int(sel.get(), 3, availableMinId.bare);
 		const auto inTx = ExecSql(db, "BEGIN IMMEDIATE;");
-		PromoteCachedStmtLocked(db, sel.get(), gen, toCapture, promotedCount);
+		PromoteCachedStmtLocked(
+			db,
+			session,
+			sel.get(),
+			gen,
+			toCapture,
+			promotedCount);
 		if (inTx) {
 			(void)ExecSql(db, "COMMIT;");
 		}
@@ -2143,7 +2258,8 @@ std::vector<AyuMessageBase> getDeletedMessagesInRange(
 		ID dialogId,
 		ID minMsgId,
 		ID maxMsgId,
-		ID topicId) {
+		ID topicId,
+		ID sublistPeerId) {
 	std::lock_guard lock(gArchiveMutex);
 	const auto db = EnsureDatabaseLocked(false);
 	if (!db) {
@@ -2157,6 +2273,7 @@ std::vector<AyuMessageBase> getDeletedMessagesInRange(
 		"thumb_path, mime_type, media_meta FROM archived_messages "
 		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
 		"AND (topic_id = ?5 OR ?5 = 0) "
+		"AND (?6 = 0 OR sublist_peer_id = ?6 OR (sublist_peer_id = 0 AND ?6 = ?1)) "
 		"AND message_id >= ?3 AND (message_id <= ?4 OR ?4 = 0) "
 		"ORDER BY message_id ASC, (media_path != '') DESC, (thumb_path != '') DESC, kind DESC;");
 	if (!stmt.valid()) {
@@ -2167,6 +2284,7 @@ std::vector<AyuMessageBase> getDeletedMessagesInRange(
 	sqlite3_bind_int64(stmt.get(), 3, minMsgId);
 	sqlite3_bind_int64(stmt.get(), 4, maxMsgId);
 	sqlite3_bind_int64(stmt.get(), 5, topicId);
+	sqlite3_bind_int64(stmt.get(), 6, sublistPeerId);
 
 	auto result = std::vector<AyuMessageBase>();
 	while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
@@ -2178,7 +2296,8 @@ std::vector<AyuMessageBase> getDeletedMessagesInRange(
 int countDeletedMessages(
 		ID userId,
 		ID dialogId,
-		ID topicId) {
+		ID topicId,
+		ID sublistPeerId) {
 	std::lock_guard lock(gArchiveMutex);
 	const auto db = EnsureDatabaseLocked(false);
 	if (!db) {
@@ -2188,13 +2307,15 @@ int countDeletedMessages(
 		db,
 		"SELECT COUNT(DISTINCT message_id) FROM archived_messages "
 		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
-		"AND (topic_id = ?3 OR ?3 = 0);");
+		"AND (topic_id = ?3 OR ?3 = 0) "
+		"AND (?4 = 0 OR sublist_peer_id = ?4 OR (sublist_peer_id = 0 AND ?4 = ?1));");
 	if (!stmt.valid()) {
 		return 0;
 	}
 	sqlite3_bind_int64(stmt.get(), 1, userId);
 	sqlite3_bind_int64(stmt.get(), 2, dialogId);
 	sqlite3_bind_int64(stmt.get(), 3, topicId);
+	sqlite3_bind_int64(stmt.get(), 4, sublistPeerId);
 	return (sqlite3_step(stmt.get()) == SQLITE_ROW)
 		? sqlite3_column_int(stmt.get(), 0)
 		: 0;

@@ -63,7 +63,7 @@ struct MediaMeta {
 struct PeerSummary {
 	ID userId = 0;
 	ID dialogId = 0;
-	int peerType = 0; // 0 = user, 1 = chat, 2 = channel
+	int peerType = 0; // 0 = user, 1 = chat, 2 = channel, 3 = megagroup
 	QString title;
 	QString username;
 	int deletedCount = 0;
@@ -164,11 +164,13 @@ void updateMediaPaths(
 	ID dialogId,
 	ID minMsgId,
 	ID maxMsgId,
-	ID topicId = 0);
+	ID topicId = 0,
+	ID sublistPeerId = 0);
 [[nodiscard]] int countDeletedMessages(
 	ID userId,
 	ID dialogId,
-	ID topicId = 0);
+	ID topicId = 0,
+	ID sublistPeerId = 0);
 [[nodiscard]] std::optional<AyuMessageBase> getArchivedMessage(
 	ID userId,
 	ID dialogId,
