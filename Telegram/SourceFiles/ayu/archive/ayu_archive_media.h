@@ -48,7 +48,9 @@ void captureFromCachedMeta(
 	const AyuArchive::MediaMeta &meta,
 	const std::string &mediaCacheJson);
 
+void cancelForSession(ID userId);
 void cancelForDialog(ID userId, ID dialogId);
+void cancelForRecord(ID recordId);
 void cancelAll();
 
 [[nodiscard]] HistoryItem *buildArchivedHistoryItem(

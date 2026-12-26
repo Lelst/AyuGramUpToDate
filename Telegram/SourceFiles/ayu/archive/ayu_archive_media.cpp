@@ -55,6 +55,7 @@
 #include <QtCore/QMimeDatabase>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -123,6 +124,7 @@ struct ActiveCapture {
 	ID userId = 0;
 	ID dialogId = 0;
 	uint64 generation = 0;
+	uint64 token = 0;
 	QString tempPath;
 	QString finalRelPath;
 	std::unique_ptr<FileLoader> loader;
@@ -133,6 +135,11 @@ struct ActiveCapture {
 };
 
 std::map<ID, std::unique_ptr<ActiveCapture>> gActiveCaptures;
+std::atomic<uint64> gNextCaptureToken{ 0 };
+
+[[nodiscard]] uint64 NextCaptureToken() {
+	return ++gNextCaptureToken;
+}
 
 void RemoveTempFile(const QString &path) {
 	if (!path.isEmpty() && QFile::exists(path)) {
@@ -140,13 +147,19 @@ void RemoveTempFile(const QString &path) {
 	}
 }
 
-void CleanupCapture(ID recordId) {
+void CleanupCapture(ID recordId, uint64 expectedToken = 0) {
 	const auto it = gActiveCaptures.find(recordId);
 	if (it == gActiveCaptures.end()) {
 		return;
 	}
+	if (expectedToken != 0 && it->second->token != expectedToken) {
+		return;
+	}
 	const auto entry = std::move(it->second);
 	gActiveCaptures.erase(it);
+	// WHY: FileLoader::cancel() fires _updates.fire_done() synchronously, so
+	// drop subscriptions before cancelling to prevent stale done handlers.
+	entry->lifetime.destroy();
 	if (entry->timeout) {
 		entry->timeout->cancel();
 	}
@@ -157,13 +170,17 @@ void CleanupCapture(ID recordId) {
 	RemoveTempFile(entry->tempPath);
 }
 
-[[nodiscard]] bool IsCaptureStillValid(ID recordId, uint64 generation) {
+[[nodiscard]] bool IsCaptureStillValid(
+		ID recordId,
+		uint64 generation,
+		uint64 captureToken) {
 	if (generation != AyuArchive::generation()) {
 		return false;
 	}
 	const auto it = gActiveCaptures.find(recordId);
 	return (it != gActiveCaptures.end())
-		&& (it->second->generation == generation);
+		&& (it->second->generation == generation)
+		&& (it->second->token == captureToken);
 }
 
 [[nodiscard]] QByteArray EncodeJpeg(const QImage &image, int quality = 90) {
@@ -274,10 +291,11 @@ void SaveBytesAsync(
 		const QString &relPath,
 		const QByteArray &bytes,
 		bool isThumb,
-		bool finishCapture) {
+		bool finishCapture,
+		uint64 captureToken = 0) {
 	if (bytes.isEmpty() || generation != AyuArchive::generation()) {
 		if (finishCapture) {
-			CleanupCapture(recordId);
+			CleanupCapture(recordId, captureToken);
 		}
 		return;
 	}
@@ -291,7 +309,7 @@ void SaveBytesAsync(
 		if (saved.isEmpty()) {
 			crl::on_main([=] {
 				if (finishCapture) {
-					CleanupCapture(recordId);
+					CleanupCapture(recordId, captureToken);
 				}
 			});
 			return;
@@ -313,7 +331,7 @@ void SaveBytesAsync(
 		}
 		if (finishCapture) {
 			crl::on_main([=] {
-				CleanupCapture(recordId);
+				CleanupCapture(recordId, captureToken);
 			});
 		}
 	});
@@ -324,10 +342,11 @@ void CopyFileAsync(
 		uint64 generation,
 		const QString &sourcePath,
 		const QString &relPath,
-		bool finishCapture) {
+		bool finishCapture,
+		uint64 captureToken = 0) {
 	if (sourcePath.isEmpty() || generation != AyuArchive::generation()) {
 		if (finishCapture) {
-			CleanupCapture(recordId);
+			CleanupCapture(recordId, captureToken);
 		}
 		return;
 	}
@@ -348,7 +367,7 @@ void CopyFileAsync(
 		}
 		if (finishCapture) {
 			crl::on_main([=] {
-				CleanupCapture(recordId);
+				CleanupCapture(recordId, captureToken);
 			});
 		}
 	});
@@ -413,12 +432,16 @@ void SavePhotoFallbackThumbsFromCache(
 void FinalizeTempFile(
 		ID recordId,
 		uint64 generation,
+		uint64 captureToken,
 		const QString &tempPath,
 		const QString &relPath) {
-	if (generation != AyuArchive::generation()) {
+	if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 		RemoveTempFile(tempPath);
-		CleanupCapture(recordId);
 		return;
+	}
+	const auto it = gActiveCaptures.find(recordId);
+	if (it != gActiveCaptures.end() && it->second->token == captureToken) {
+		it->second->tempPath.clear();
 	}
 	const auto absTarget = AyuArchive::absolutePath(relPath);
 	crl::async([=] {
@@ -442,7 +465,7 @@ void FinalizeTempFile(
 			}
 		}
 		crl::on_main([=] {
-			CleanupCapture(recordId);
+			CleanupCapture(recordId, captureToken);
 		});
 	});
 }
@@ -537,8 +560,9 @@ void CapturePhoto(
 
 	const auto session = &item->history()->session();
 	const auto origin = Data::FileOrigin(item->fullId());
+	const auto captureToken = NextCaptureToken();
 	const auto absPath = AyuArchive::absolutePath(relPath);
-	const auto tempPath = absPath + u".part"_q;
+	const auto tempPath = absPath + u".%1.part"_q.arg(captureToken);
 	const auto downloadLoc = bestLoc.file();
 
 	auto capture = std::make_unique<ActiveCapture>();
@@ -546,20 +570,21 @@ void CapturePhoto(
 	capture->userId = userId;
 	capture->dialogId = dialogId;
 	capture->generation = generation;
+	capture->token = captureToken;
 	capture->tempPath = tempPath;
 	capture->finalRelPath = relPath;
 	capture->photoView = view ? view : photo->createMediaView();
 	capture->timeout = std::make_unique<base::Timer>([=] {
-		CleanupCapture(recordId);
+		CleanupCapture(recordId, captureToken);
 	});
 	capture->timeout->callOnce(kPhotoWaitTimeout);
 
 	const auto startCloudLoad = [=] {
-		if (!IsCaptureStillValid(recordId, generation)) {
+		if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 			return;
 		}
 		if (!downloadLoc.valid()) {
-			CleanupCapture(recordId);
+			CleanupCapture(recordId, captureToken);
 			return;
 		}
 		const auto it = gActiveCaptures.find(recordId);
@@ -586,11 +611,19 @@ void CapturePhoto(
 		) | rpl::on_next_error_done([] {
 		}, [=](FileLoader::Error) {
 			crl::on_main(session, [=] {
-				CleanupCapture(recordId);
+				CleanupCapture(recordId, captureToken);
 			});
 		}, [=] {
+			if (rawLoader->cancelled()) {
+				return;
+			}
 			crl::on_main(session, [=] {
-				FinalizeTempFile(recordId, generation, tempPath, relPath);
+				FinalizeTempFile(
+					recordId,
+					generation,
+					captureToken,
+					tempPath,
+					relPath);
 			});
 		}, it->second->lifetime);
 		rawLoader->start();
@@ -611,7 +644,7 @@ void CapturePhoto(
 		photo->owner().cache().get(
 			bestKey,
 			crl::guard(session, [=](QByteArray &&bytes) {
-				if (!IsCaptureStillValid(recordId, generation)) {
+				if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 					return;
 				}
 				if (!bytes.isEmpty()) {
@@ -625,7 +658,8 @@ void CapturePhoto(
 								relPath,
 								cleaned,
 								false,
-								true);
+								true,
+								captureToken);
 							return;
 						}
 						SaveBytesAsync(
@@ -713,8 +747,9 @@ void CaptureDocument(
 		userId,
 		dialogId,
 		u"m_%1.%2"_q.arg(recordId).arg(ext));
+	const auto captureToken = NextCaptureToken();
 	const auto absPath = AyuArchive::absolutePath(relPath);
-	const auto tempPath = absPath + u".part"_q;
+	const auto tempPath = absPath + u".%1.part"_q.arg(captureToken);
 
 	auto view = document->activeMediaView();
 	CaptureDocumentThumbnail(
@@ -762,21 +797,22 @@ void CaptureDocument(
 	capture->userId = userId;
 	capture->dialogId = dialogId;
 	capture->generation = generation;
+	capture->token = captureToken;
 	capture->tempPath = tempPath;
 	capture->finalRelPath = relPath;
 	capture->documentView = view ? view : document->createMediaView();
 	capture->timeout = std::make_unique<base::Timer>([=] {
-		CleanupCapture(recordId);
+		CleanupCapture(recordId, captureToken);
 	});
 	capture->timeout->callOnce(kDocWaitTimeout);
 	gActiveCaptures.emplace(recordId, std::move(capture));
 
 	const auto startCloudLoader = [=] {
-		if (!IsCaptureStillValid(recordId, generation)) {
+		if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 			return;
 		}
 		if (!allowCloud || !hasRemote || !docRemoteLocation.valid() || docSize <= 0) {
-			CleanupCapture(recordId);
+			CleanupCapture(recordId, captureToken);
 			return;
 		}
 		const auto it = gActiveCaptures.find(recordId);
@@ -803,18 +839,26 @@ void CaptureDocument(
 		) | rpl::on_next_error_done([] {
 		}, [=](FileLoader::Error) {
 			crl::on_main(session, [=] {
-				CleanupCapture(recordId);
+				CleanupCapture(recordId, captureToken);
 			});
 		}, [=] {
+			if (rawLoader->cancelled()) {
+				return;
+			}
 			crl::on_main(session, [=] {
-				FinalizeTempFile(recordId, generation, tempPath, relPath);
+				FinalizeTempFile(
+					recordId,
+					generation,
+					captureToken,
+					tempPath,
+					relPath);
 			});
 		}, it->second->lifetime);
 		rawLoader->start();
 	};
 
 	const auto tryStreamingCache = [=] {
-		if (!IsCaptureStillValid(recordId, generation)) {
+		if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 			return;
 		}
 		const auto it = gActiveCaptures.find(recordId);
@@ -861,8 +905,16 @@ void CaptureDocument(
 				startCloudLoader();
 			});
 		}, [=] {
+			if (rawLoader->cancelled()) {
+				return;
+			}
 			crl::on_main(session, [=] {
-				FinalizeTempFile(recordId, generation, tempPath, relPath);
+				FinalizeTempFile(
+					recordId,
+					generation,
+					captureToken,
+					tempPath,
+					relPath);
 			});
 		}, it->second->lifetime);
 		rawLoader->start();
@@ -872,7 +924,7 @@ void CaptureDocument(
 		document->owner().cache().get(
 			docCacheKey,
 			crl::guard(session, [=](QByteArray &&bytes) {
-				if (!IsCaptureStillValid(recordId, generation)) {
+				if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 					return;
 				}
 				if (!bytes.isEmpty() && !IsPartialCacheData(bytes)) {
@@ -882,7 +934,8 @@ void CaptureDocument(
 						relPath,
 						bytes,
 						false,
-						true);
+						true,
+						captureToken);
 					return;
 				}
 				tryStreamingCache();
@@ -1193,26 +1246,28 @@ void captureFromCachedMeta(
 			}
 		}
 
+		const auto captureToken = NextCaptureToken();
 		const auto absPath = AyuArchive::absolutePath(relPath);
-		const auto tempPath = absPath + u".part"_q;
+		const auto tempPath = absPath + u".%1.part"_q.arg(captureToken);
 		auto capture = std::make_unique<ActiveCapture>();
 		capture->recordId = recordId;
 		capture->userId = userId;
 		capture->dialogId = dialogId;
 		capture->generation = generation;
+		capture->token = captureToken;
 		capture->tempPath = tempPath;
 		capture->finalRelPath = relPath;
 		capture->timeout = std::make_unique<base::Timer>([=] {
-			CleanupCapture(recordId);
+			CleanupCapture(recordId, captureToken);
 		});
 		capture->timeout->callOnce(kPhotoWaitTimeout);
 
 		const auto startCloudLoad = [=] {
-			if (!IsCaptureStillValid(recordId, generation)) {
+			if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 				return;
 			}
 			if (!downloadLoc || !downloadLoc->valid()) {
-				CleanupCapture(recordId);
+				CleanupCapture(recordId, captureToken);
 				return;
 			}
 			const auto it = gActiveCaptures.find(recordId);
@@ -1239,11 +1294,19 @@ void captureFromCachedMeta(
 			) | rpl::on_next_error_done([] {
 			}, [=](FileLoader::Error) {
 				crl::on_main(session, [=] {
-					CleanupCapture(recordId);
+					CleanupCapture(recordId, captureToken);
 				});
 			}, [=] {
+				if (rawLoader->cancelled()) {
+					return;
+				}
 				crl::on_main(session, [=] {
-					FinalizeTempFile(recordId, generation, tempPath, relPath);
+					FinalizeTempFile(
+						recordId,
+						generation,
+						captureToken,
+						tempPath,
+						relPath);
 				});
 			}, it->second->lifetime);
 			rawLoader->start();
@@ -1255,7 +1318,10 @@ void captureFromCachedMeta(
 			session->data().cache().get(
 				bestKey,
 				crl::guard(session, [=](QByteArray &&bytes) {
-					if (!IsCaptureStillValid(recordId, generation)) {
+					if (!IsCaptureStillValid(
+							recordId,
+							generation,
+							captureToken)) {
 						return;
 					}
 					if (!bytes.isEmpty()) {
@@ -1269,7 +1335,8 @@ void captureFromCachedMeta(
 									relPath,
 									cleaned,
 									false,
-									true);
+									true,
+									captureToken);
 								return;
 							}
 							SaveBytesAsync(
@@ -1342,30 +1409,32 @@ void captureFromCachedMeta(
 		}
 	}
 
+	const auto captureToken = NextCaptureToken();
 	const auto absPath = AyuArchive::absolutePath(relPath);
-	const auto tempPath = absPath + u".part"_q;
+	const auto tempPath = absPath + u".%1.part"_q.arg(captureToken);
 	auto capture = std::make_unique<ActiveCapture>();
 	capture->recordId = recordId;
 	capture->userId = userId;
 	capture->dialogId = dialogId;
 	capture->generation = generation;
+	capture->token = captureToken;
 	capture->tempPath = tempPath;
 	capture->finalRelPath = relPath;
 	capture->timeout = std::make_unique<base::Timer>([=] {
-		CleanupCapture(recordId);
+		CleanupCapture(recordId, captureToken);
 	});
 	capture->timeout->callOnce(kDocWaitTimeout);
 	gActiveCaptures.emplace(recordId, std::move(capture));
 
 	const auto startCloudLoader = [=] {
-		if (!IsCaptureStillValid(recordId, generation)) {
+		if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 			return;
 		}
 		if (!allowCloud
 			|| !docRemoteLocation
 			|| !docRemoteLocation->valid()
 			|| docSize <= 0) {
-			CleanupCapture(recordId);
+			CleanupCapture(recordId, captureToken);
 			return;
 		}
 		const auto it = gActiveCaptures.find(recordId);
@@ -1392,18 +1461,26 @@ void captureFromCachedMeta(
 		) | rpl::on_next_error_done([] {
 		}, [=](FileLoader::Error) {
 			crl::on_main(session, [=] {
-				CleanupCapture(recordId);
+				CleanupCapture(recordId, captureToken);
 			});
 		}, [=] {
+			if (rawLoader->cancelled()) {
+				return;
+			}
 			crl::on_main(session, [=] {
-				FinalizeTempFile(recordId, generation, tempPath, relPath);
+				FinalizeTempFile(
+					recordId,
+					generation,
+					captureToken,
+					tempPath,
+					relPath);
 			});
 		}, it->second->lifetime);
 		rawLoader->start();
 	};
 
 	const auto tryStreamingCache = [=] {
-		if (!IsCaptureStillValid(recordId, generation)) {
+		if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 			return;
 		}
 		const auto it = gActiveCaptures.find(recordId);
@@ -1446,10 +1523,14 @@ void captureFromCachedMeta(
 							startCloudLoader();
 						});
 					}, [=] {
+						if (rawLoader->cancelled()) {
+							return;
+						}
 						crl::on_main(session, [=] {
 							FinalizeTempFile(
 								recordId,
 								generation,
+								captureToken,
 								tempPath,
 								relPath);
 						});
@@ -1466,7 +1547,7 @@ void captureFromCachedMeta(
 		session->data().cache().get(
 			docCacheKey,
 			crl::guard(session, [=](QByteArray &&bytes) {
-				if (!IsCaptureStillValid(recordId, generation)) {
+				if (!IsCaptureStillValid(recordId, generation, captureToken)) {
 					return;
 				}
 				if (!bytes.isEmpty() && !IsPartialCacheData(bytes)) {
@@ -1476,13 +1557,26 @@ void captureFromCachedMeta(
 						relPath,
 						bytes,
 						false,
-						true);
+						true,
+						captureToken);
 					return;
 				}
 				tryStreamingCache();
 			}));
 	} else {
 		tryStreamingCache();
+	}
+}
+
+void cancelForSession(ID userId) {
+	auto toCancel = std::vector<ID>();
+	for (const auto &[id, entry] : gActiveCaptures) {
+		if (entry->userId == userId) {
+			toCancel.push_back(id);
+		}
+	}
+	for (const auto id : toCancel) {
+		CleanupCapture(id);
 	}
 }
 
@@ -1496,6 +1590,10 @@ void cancelForDialog(ID userId, ID dialogId) {
 	for (const auto id : toCancel) {
 		CleanupCapture(id);
 	}
+}
+
+void cancelForRecord(ID recordId) {
+	CleanupCapture(recordId);
 }
 
 void cancelAll() {
