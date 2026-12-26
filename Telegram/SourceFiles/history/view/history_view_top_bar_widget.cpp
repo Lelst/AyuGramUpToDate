@@ -933,15 +933,15 @@ void TopBarWidget::infoClicked() {
 void TopBarWidget::backClicked() {
 	if (_activeChat.key.folder()) {
 		const auto &settings = AyuSettings::getInstance();
-		if (settings.hideAllChatsFolder()) {
-			const auto session = &_controller->session();
-			const auto filters = &session->data().chatsFilters();
-			const auto lookupId = filters->lookupId(
-				session->premium() ? 0 : 1);
-			_controller->setActiveChatsFilter(lookupId);
-		} else {
-			_controller->closeFolder();
+		if (settings.hideAllChatsFolder() && _controller->isPrimary()) {
+			const auto filters
+				= &_controller->session().data().chatsFilters();
+			if (const auto id = filters->defaultId()) {
+				_controller->setActiveChatsFilter(id);
+				return;
+			}
 		}
+		_controller->closeFolder();
 	} else if (_activeChat.section == Section::ChatsList
 		&& _activeChat.key.history()
 		&& _activeChat.key.history()->isForum()) {

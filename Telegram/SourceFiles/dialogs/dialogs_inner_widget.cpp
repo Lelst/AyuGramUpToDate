@@ -119,6 +119,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <unordered_map>
 
 // AyuGram includes
+#include "ayu/ayu_settings.h"
 #include "ayu/ui/ayu_userpic.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "styles/style_ayu_icons.h"
@@ -5844,6 +5845,15 @@ void InnerWidget::refreshEmpty() {
 		if (_openedFolder) {
 			crl::on_main(this, [=] {
 				if (_openedFolder) {
+					const auto &settings = AyuSettings::getInstance();
+					if (settings.hideAllChatsFolder()
+						&& _controller->isPrimary()) {
+						const auto filters = &session().data().chatsFilters();
+						if (const auto id = filters->defaultId()) {
+							_controller->setActiveChatsFilter(id);
+							return;
+						}
+					}
 					_controller->closeFolder();
 				}
 			});

@@ -615,8 +615,6 @@ void ApiWrap::toggleHistoriesArchived(
 	}
 	const auto finish = [=](mtpRequestId id, bool success) {
 		auto applied = false;
-		const auto hideAllChatsFolder
-			= AyuSettings::getInstance().hideAllChatsFolder();
 		for (const auto &history : histories) {
 			const auto i = _historyArchivedRequests.find(history);
 			if (i == end(_historyArchivedRequests) || i->second != id) {
@@ -629,18 +627,27 @@ void ApiWrap::toggleHistoriesArchived(
 			applied = true;
 			if (archived) {
 				history->setFolder(_session->data().folder(archiveId));
-			} else if (!hideAllChatsFolder) {
+			} else {
 				history->clearFolder();
 			}
 		}
-		if (applied && !archived && hideAllChatsFolder) {
-			if (const auto window = Core::App().activeWindow()) {
-				const auto controller = window->sessionController();
-				if (controller && &controller->session() == _session) {
-					const auto filters = &_session->data().chatsFilters();
-					const auto lookupId = filters->lookupId(
-						_session->premium() ? 0 : 1);
-					controller->setActiveChatsFilter(lookupId);
+		if (applied
+			&& !archived
+			&& AyuSettings::getInstance().hideAllChatsFolder()) {
+			if (const auto folder = _session->data().folderLoaded(archiveId)) {
+				if (folder->chatsList()->empty()) {
+					if (const auto window = Core::App().activePrimaryWindow()) {
+						const auto controller = window->sessionController();
+						if (controller
+							&& &controller->session() == _session
+							&& controller->openedFolder().current() == folder) {
+							const auto filters
+								= &_session->data().chatsFilters();
+							if (const auto defaultId = filters->defaultId()) {
+								controller->setActiveChatsFilter(defaultId);
+							}
+						}
+					}
 				}
 			}
 		}
