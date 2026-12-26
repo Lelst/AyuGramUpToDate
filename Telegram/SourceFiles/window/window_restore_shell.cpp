@@ -24,6 +24,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QScreen>
 #include <QtGui/QWindow>
 
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+#include "ayu/features/streamer_mode/streamer_mode.h"
+
+
 namespace Window {
 
 RestoreShell::RestoreShell(
@@ -34,7 +39,7 @@ RestoreShell::RestoreShell(
 		Core::App().passcodeLockValue(),
 		std::move(title)
 	) | rpl::on_next([=](bool locked, const QString &value) {
-		_window->setTitle((locked || value.isEmpty()) ? u"Telegram"_q : value);
+		_window->setTitle((locked || value.isEmpty()) ? u"AyuGram"_q : value);
 	}, _lifetime);
 	_window->setMinimumSize(
 		QSize(st::windowShellMinWidth, st::windowShellMinHeight));
@@ -51,6 +56,9 @@ RestoreShell::RestoreShell(
 		return base::EventFilterResult::Continue;
 	});
 	_window->show();
+	if (AyuSettings::getInstance().streamerMode()) {
+		AyuFeatures::StreamerMode::hideWidgetWindow(_window.get());
+	}
 }
 
 RestoreShell::~RestoreShell() = default;
