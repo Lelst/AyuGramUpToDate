@@ -113,6 +113,7 @@ void shutdown();
 [[nodiscard]] bool isPeerArchiveAllowed(not_null<PeerData*> peer);
 
 void archiveDeletedMessage(not_null<HistoryItem*> item);
+void archiveDeletedMessages(const std::vector<not_null<HistoryItem*>> &items);
 void archiveTtlMedia(not_null<HistoryItem*> item);
 void archiveEditedMessage(not_null<HistoryItem*> item);
 

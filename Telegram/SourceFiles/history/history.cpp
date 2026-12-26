@@ -4615,13 +4615,15 @@ void History::archiveUpTill(MsgId availableMinId) {
 	auto toArchive = std::vector<not_null<HistoryItem*>>();
 	for (const auto &item : _items) {
 		if (item->isRegular()
+			&& !item->isService()
 			&& !item->isDeleted()
-			&& item->id < availableMinId) {
+			&& IsServerMsgId(item->id)
+			&& item->id <= availableMinId) {
 			toArchive.push_back(item.get());
 		}
 	}
-	for (const auto &item : toArchive) {
-		AyuArchive::archiveDeletedMessage(item);
+	if (!toArchive.empty()) {
+		AyuArchive::archiveDeletedMessages(toArchive);
 	}
 	AyuArchive::promoteCachedUpTill(
 		&session(),

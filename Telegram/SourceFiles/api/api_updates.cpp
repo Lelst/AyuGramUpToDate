@@ -84,6 +84,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_session_controller.h"
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_worker.h"
 
@@ -2812,16 +2813,25 @@ void Updates::feedUpdate(const MTPUpdate &update) {
 
 	case mtpc_updateChannelAvailableMessages: {
 		const auto &d = update.c_updateChannelAvailableMessages();
+		const auto availableMinId = d.vavailable_min_id().v;
 		Tgw::ClearHistoryStorage(
 			&session(),
 			peerFromChannel(d.vchannel_id()),
-			d.vavailable_min_id().v);
+			availableMinId);
+		auto archivedFromHistory = false;
 		if (const auto channel = session().data().channelLoaded(d.vchannel_id())) {
-			channel->setAvailableMinId(d.vavailable_min_id().v);
+			channel->setAvailableMinId(availableMinId);
 			if (const auto history = session().data().historyLoaded(channel)) {
-				history->archiveUpTill(d.vavailable_min_id().v);
-				history->clearUpTill(d.vavailable_min_id().v);
+				history->archiveUpTill(availableMinId);
+				history->clearUpTill(availableMinId);
+				archivedFromHistory = true;
 			}
+		}
+		if (!archivedFromHistory) {
+			AyuArchive::promoteCachedUpTill(
+				&session(),
+				-ID(ChannelId(d.vchannel_id()).bare),
+				availableMinId);
 		}
 	} break;
 
