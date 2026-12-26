@@ -132,6 +132,46 @@ void RemoveDialogFromDeletedCache(ID userId, ID dialogId) {
 	}
 }
 
+class Statement final {
+public:
+	Statement(sqlite3 *db, const char *sql);
+	Statement(const Statement &) = delete;
+	Statement &operator=(const Statement &) = delete;
+	~Statement();
+
+	[[nodiscard]] bool valid() const;
+	[[nodiscard]] sqlite3_stmt *get() const;
+
+private:
+	sqlite3_stmt *_stmt = nullptr;
+
+};
+
+Statement::Statement(sqlite3 *db, const char *sql) {
+	if (db
+		&& sqlite3_prepare_v2(db, sql, -1, &_stmt, nullptr) != SQLITE_OK) {
+		LOG(("AyuArchive: Failed to prepare SQL (%1): %2")
+			.arg(
+				QString::fromLatin1(sql),
+				QString::fromUtf8(sqlite3_errmsg(db))));
+		_stmt = nullptr;
+	}
+}
+
+Statement::~Statement() {
+	if (_stmt) {
+		sqlite3_finalize(_stmt);
+	}
+}
+
+bool Statement::valid() const {
+	return (_stmt != nullptr);
+}
+
+sqlite3_stmt *Statement::get() const {
+	return _stmt;
+}
+
 void RefreshDialogHasDeletedLocked(sqlite3 *db, ID userId, ID dialogId) {
 	if (!db) {
 		return;
@@ -169,39 +209,6 @@ void NotifyChanges() {
 		ChangesStream().fire({});
 	});
 }
-
-class Statement final {
-public:
-	Statement(sqlite3 *db, const char *sql) {
-		if (db && sqlite3_prepare_v2(db, sql, -1, &_stmt, nullptr) != SQLITE_OK) {
-			LOG(("AyuArchive: Failed to prepare SQL (%1): %2")
-				.arg(QString::fromLatin1(sql),
-					QString::fromUtf8(sqlite3_errmsg(db))));
-			_stmt = nullptr;
-		}
-	}
-
-	Statement(const Statement &) = delete;
-	Statement &operator=(const Statement &) = delete;
-
-	~Statement() {
-		if (_stmt) {
-			sqlite3_finalize(_stmt);
-		}
-	}
-
-	[[nodiscard]] bool valid() const {
-		return (_stmt != nullptr);
-	}
-
-	[[nodiscard]] sqlite3_stmt *get() const {
-		return _stmt;
-	}
-
-private:
-	sqlite3_stmt *_stmt = nullptr;
-
-};
 
 void BindText(sqlite3_stmt *stmt, int index, const std::string &value) {
 	sqlite3_bind_text(
@@ -267,6 +274,12 @@ void BindBlob(sqlite3_stmt *stmt, int index, const std::vector<char> &value) {
 		return false;
 	}
 	return true;
+}
+
+void ExecPragma(sqlite3 *db, const char *sql) {
+	if (!ExecSql(db, sql)) {
+		LOG(("AyuArchive: Pragma failed: %1").arg(QString::fromLatin1(sql)));
+	}
 }
 
 [[nodiscard]] bool CreateSchema(sqlite3 *db) {
@@ -415,9 +428,9 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 		return nullptr;
 	}
 	gOpenedDbPath = dbPath;
-	(void)ExecSql(gDb, "PRAGMA busy_timeout=5000;");
-	(void)ExecSql(gDb, "PRAGMA journal_mode=WAL;");
-	(void)ExecSql(gDb, "PRAGMA synchronous=NORMAL;");
+	ExecPragma(gDb, "PRAGMA busy_timeout=5000;");
+	ExecPragma(gDb, "PRAGMA journal_mode=WAL;");
+	ExecPragma(gDb, "PRAGMA synchronous=NORMAL;");
 	if (!CreateSchema(gDb)) {
 		CloseLocked(false);
 		return nullptr;
