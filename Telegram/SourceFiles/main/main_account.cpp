@@ -29,6 +29,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/ui_utility.h"
 #include "window/window_controller.h"
 
+// AyuGram includes
+#include "ayu/archive/ayu_archive_media.h"
+
+
 namespace Main {
 namespace {
 
@@ -221,6 +225,8 @@ void Account::destroySession(DestroyReason reason) {
 	_destroyingSession = true;
 	_sessionValue = nullptr;
 
+	AyuArchiveMedia::cancelForSession(
+		ID(_session->userId().bare & PeerId::kChatTypeMask));
 	if (reason == DestroyReason::LoggedOut) {
 		_session->finishLogout();
 	}

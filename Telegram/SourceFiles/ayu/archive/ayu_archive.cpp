@@ -297,8 +297,13 @@ rpl::event_stream<> &ChangesStream() {
 }
 
 void NotifyChanges() {
+	if (gShuttingDown.load()) {
+		return;
+	}
 	crl::on_main([] {
-		ChangesStream().fire({});
+		if (!gShuttingDown.load()) {
+			ChangesStream().fire({});
+		}
 	});
 }
 
@@ -536,7 +541,12 @@ void CloseLocked(bool checkpoint) {
 }
 
 // Caller must hold gArchiveMutex.
-sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
+sqlite3 *EnsureDatabaseLocked(
+		bool createIfMissing,
+		bool allowDuringShutdown = false) {
+	if (gShuttingDown.load() && !allowDuringShutdown) {
+		return nullptr;
+	}
 	const auto dbPath = DatabaseFilePath();
 	if (gDb) {
 		// If the user deleted the folder/file externally, reopen cleanly.
@@ -1211,11 +1221,14 @@ void initialize() {
 }
 
 void shutdown() {
-	gShuttingDown.store(true);
+	if (gShuttingDown.exchange(true)) {
+		return;
+	}
+	gGeneration.fetch_add(1);
 	AyuArchiveMedia::cancelAll();
 	std::lock_guard lock(gArchiveMutex);
 	if (HasPendingSnapshots()) {
-		if (const auto db = EnsureDatabaseLocked(true)) {
+		if (const auto db = EnsureDatabaseLocked(true, true)) {
 			FlushPendingSnapshotsLocked(db);
 		} else {
 			std::lock_guard pendingLock(gPendingMutex);
@@ -1788,7 +1801,7 @@ void flushCachedSnapshots() {
 		return;
 	}
 	std::lock_guard lock(gArchiveMutex);
-	if (!HasPendingSnapshots()) {
+	if (gShuttingDown.load() || !HasPendingSnapshots()) {
 		return;
 	}
 	if (const auto db = EnsureDatabaseLocked(true)) {
