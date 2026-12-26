@@ -5185,6 +5185,7 @@ void InnerWidget::clearSearchResults(bool alsoPeerSearchResults) {
 	if (alsoPeerSearchResults) {
 		clearPeerSearchResults();
 		_idSearchResults.clear();
+		_idSearchSelected = _idSearchPressed = -1;
 	}
 	_searchResults.clear();
 	_searchedSelected = _searchedPressed = -1;
@@ -5619,6 +5620,7 @@ void InnerWidget::idSearchReceived(
 	if (results.empty()) {
 		if (!_idSearchResults.empty()) {
 			_idSearchResults.clear();
+			_idSearchSelected = _idSearchPressed = -1;
 			refresh();
 		}
 		return;
@@ -5629,6 +5631,7 @@ void InnerWidget::idSearchReceived(
 	}
 
 	_idSearchResults.clear();
+	_idSearchSelected = _idSearchPressed = -1;
 	for (const auto &peer : results) {
 		_idSearchResults.push_back(
 			std::make_unique<PeerSearchResult>(peer));
