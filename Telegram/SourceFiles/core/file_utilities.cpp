@@ -203,7 +203,7 @@ void ShowUnsupportedUrl() {
 
 void OpenUrl(const QString &url) {
 	OpenUrlWithOwnAutoLogin(
-		UrlWithoutWebAuthTokens(AyuLocalExtras::CleanTrackingUrl(url)));
+		AyuLocalExtras::CleanTrackingUrl(UrlWithoutWebAuthTokens(url)));
 }
 
 void OpenUrlWithOwnAutoLogin(const QString &url) {

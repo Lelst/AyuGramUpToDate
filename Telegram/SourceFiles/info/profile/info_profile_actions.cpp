@@ -1638,7 +1638,8 @@ BlockPart DetailsFiller::makeInfo() {
 					if (!copy.isEmpty()) {
 						request.menu->addAction(
 							copy,
-							[text = link->copyToClipboardText()] {
+							[text = AyuLocalExtras::CleanTrackingUrl(
+								link->copyToClipboardText())] {
 								TextUtilities::SetClipboardText({ text });
 							});
 					}

@@ -80,6 +80,17 @@ Q_DECLARE_METATYPE(ClickHandlerContext);
 
 class PhoneClickHandler;
 
+class CleanUrlClickHandler : public UrlClickHandler {
+public:
+	CleanUrlClickHandler(const QString &url, bool fullDisplayed = true)
+	: UrlClickHandler(url, fullDisplayed) {
+	}
+
+	QString copyToClipboardText() const override;
+	QString dragText() const override;
+
+};
+
 class HiddenUrlClickHandler : public UrlClickHandler {
 public:
 	HiddenUrlClickHandler(QString url) : UrlClickHandler(url, false) {

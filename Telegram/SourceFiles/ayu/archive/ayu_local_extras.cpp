@@ -51,10 +51,10 @@
 #include <QtCore/QFile>
 #include <QtCore/QLocale>
 #include <QtCore/QUrl>
-#include <QtCore/QUrlQuery>
 #include <QtGui/QPainter>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <mutex>
@@ -440,7 +440,7 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 	if (key.startsWith(u"utm_"_q)) {
 		return true;
 	}
-	static const auto kExactKeys = std::vector<QString>{
+	static const auto kExactKeys = std::array{
 		u"fbclid"_q,
 		u"gclid"_q,
 		u"gbraid"_q,
@@ -465,7 +465,6 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 		u"oly_enc_id"_q,
 		u"oly_anon_id"_q,
 		u"rdid"_q,
-		u"share_id"_q,
 		u"sc_channel"_q,
 		u"sc_campaign"_q,
 		u"sc_medium"_q,
@@ -1148,26 +1147,41 @@ QString CleanTrackingUrl(const QString &url) {
 	if (scheme != u"http"_q && scheme != u"https"_q) {
 		return url;
 	}
-	const auto host = parsed.host().toLower();
+	auto host = parsed.host().toLower();
+	while (host.endsWith('.')) {
+		host.chop(1);
+	}
 	if (host.isEmpty() || IsTelegramHost(host)) {
 		return url;
 	}
-	auto query = QUrlQuery(parsed);
-	const auto items = query.queryItems(QUrl::FullyEncoded);
-	auto cleaned = QUrlQuery();
+	const auto rawQuery = parsed.query(QUrl::FullyEncoded);
+	auto joined = QString();
 	auto removedAny = false;
-	for (const auto &[key, value] : items) {
-		if (IsTrackingQueryKey(host, QUrl::fromPercentEncoding(key.toUtf8()))) {
+	auto first = true;
+	for (const auto part : QStringView(rawQuery).split('&')) {
+		const auto eq = part.indexOf('=');
+		const auto rawKey = (eq >= 0) ? part.left(eq) : part;
+		const auto key = QUrl::fromPercentEncoding(rawKey.toUtf8());
+		if (IsTrackingQueryKey(host, key)) {
 			removedAny = true;
 			continue;
 		}
-		cleaned.addQueryItem(key, value);
+		if (!first) {
+			joined.append('&');
+		}
+		first = false;
+		joined.append(part);
 	}
 	if (!removedAny) {
 		return url;
 	}
 	auto result = parsed;
-	result.setQuery(cleaned);
+	result.setQuery(
+		joined.isEmpty() ? QString() : joined,
+		QUrl::StrictMode);
+	if (!result.isValid()) {
+		return url;
+	}
 	return QString::fromUtf8(result.toEncoded());
 }
 

@@ -144,6 +144,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtWidgets/QApplication>
 
 // AyuGram includes
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/features/filters/filters_cache_controller.h"
 #include "ayu/ui/context_menu/context_menu.h"
@@ -3137,7 +3138,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 	};
 	const auto addItemActions = [&](
 			HistoryItem *item,
-			HistoryItem *albumPartItem) {
+			HistoryItem *albumPartItem,
+			bool hasDocumentFinderAction = false) {
 		if (!item
 			|| !item->isRegular()
 			|| IsAnchoredEphemeral(item)
@@ -3233,6 +3235,10 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		}
 
 		AyuUi::AddHistoryAction(_menu, item);
+		AyuUi::AddArchiveAndBookmarkActions(
+			_menu,
+			item,
+			hasDocumentFinderAction);
 		AyuUi::AddHideMessageAction(_menu, item);
 		AyuUi::AddUserMessagesAction(_menu, item);
 		AyuUi::AddRepeatMessageAction(_menu, item, HistoryView::Context::History);
@@ -3589,7 +3595,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 				}, &st::menuIconTranslate);
 			}
 		}
-		addItemActions(item, item);
+		addItemActions(item, item, lnkDocument && !selectedState.count);
 		if (!selectedState.count) {
 			if (lnkPhoto) {
 				addPhotoActions(lnkPhoto, item);
@@ -3892,7 +3898,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		if (!actionText.isEmpty()) {
 			_menu->addAction(
 				actionText,
-				[text = link->copyToClipboardText()] {
+				[text = AyuLocalExtras::CleanTrackingUrl(
+					link->copyToClipboardText())] {
 					QGuiApplication::clipboard()->setText(text);
 				},
 				&st::menuIconCopy);
