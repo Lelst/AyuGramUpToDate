@@ -252,6 +252,7 @@ private:
 
 	Ui::BoxPointer _discardBox;
 	Ui::BoxPointer _settingsBox;
+	Ui::BoxPointer _confirmBox;
 	bool _pauseInsteadSend = false;
 
 	rpl::variable<bool> _recording = false;

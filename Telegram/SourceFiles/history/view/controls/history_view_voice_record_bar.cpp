@@ -2778,7 +2778,8 @@ void VoiceRecordBar::init() {
 			_listen->resumeCut().resume(_videoRecorder.get(), _data, [=] {
 				return _paused.current()
 					&& !_showAnimation.animating()
-					&& !_discardBox;
+					&& !_discardBox
+					&& !_confirmBox;
 			}, [=](std::optional<Ui::RoundVideoResult> prefix) {
 				startRecording(std::move(prefix));
 				_showListenAnimation.stop();
@@ -3857,18 +3858,32 @@ void VoiceRecordBar::drawMessage(QPainter &p, float64 recordActive) {
 }
 
 void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
-	if (isListenState()
-		&& _paused.current()
-		&& !_showAnimation.animating()
-		&& !voiceSendRefused()) {
-		_listen->prepareSendAnimation();
-		if (!applyListenTrimForResume()) {
+	if (!isListenState()
+		|| !_paused.current()
+		|| _showAnimation.animating()
+		|| voiceSendRefused()) {
+		return;
+	}
+	const auto deleted = _deleted;
+	auto send = crl::guard(this, [=](Fn<void()> &&close) {
+		if (*deleted
+			|| (_deleted != deleted)
+			|| !isListenState()
+			|| !_paused.current()
+			|| _showAnimation.animating()
+			|| voiceSendRefused()) {
+			close();
 			return;
 		}
-		const auto deleted = _deleted;
+		_listen->prepareSendAnimation();
+		if (!applyListenTrimForResume()) {
+			close();
+			return;
+		}
+		auto sendOptions = options;
 		const auto outdated = std::make_shared<bool>(false);
 		if (peekTTLState()) {
-			options.ttlSeconds = std::numeric_limits<int>::max();
+			sendOptions.ttlSeconds = std::numeric_limits<int>::max();
 		} else if (_ttlButton) {
 			_ttlButton->addClickHandler([=] {
 				*outdated = peekTTLState();
@@ -3877,34 +3892,35 @@ void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
 		const auto data = _data;
 		const auto video = _recordingVideo;
 		const auto preview = base::make_weak(_listen);
-		auto send = crl::guard(this, [=](Fn<void()> &&close) {
-			_sendVoiceRequests.fire({
-				.bytes = data.content,
-				.waveform = data.waveform,
-				.duration = data.duration,
-				.options = options,
-				.video = video,
-				.videoSource = data.videoSource,
-				.outdated = [=] { return *deleted || *outdated; },
-				.preview = preview,
-			});
-			close();
+		_sendVoiceRequests.fire({
+			.bytes = data.content,
+			.waveform = data.waveform,
+			.duration = data.duration,
+			.options = sendOptions,
+			.video = video,
+			.videoSource = data.videoSource,
+			.outdated = [=] { return *deleted || *outdated; },
+			.preview = preview,
 		});
-		const auto &settings = AyuSettings::getInstance();
-		const auto confirm = video
-			? settings.roundConfirmation()
-			: settings.voiceConfirmation();
-		if (confirm) {
-			_show->showBox(Ui::MakeConfirmBox({
-				.text = (video
-					? tr::ayu_ConfirmationRound()
-					: tr::ayu_ConfirmationVoice()),
-				.confirmed = std::move(send),
-				.confirmText = tr::lng_send_button(),
-			}));
-		} else {
-			send([] {});
+		close();
+	});
+	const auto &settings = AyuSettings::getInstance();
+	const auto confirm = _recordingVideo
+		? settings.roundConfirmation()
+		: settings.voiceConfirmation();
+	if (confirm) {
+		if (_confirmBox) {
+			return;
 		}
+		_confirmBox = _show->show(Ui::MakeConfirmBox({
+			.text = (_recordingVideo
+				? tr::ayu_ConfirmationRound()
+				: tr::ayu_ConfirmationVoice()),
+			.confirmed = std::move(send),
+			.confirmText = tr::lng_send_button(),
+		}));
+	} else {
+		send([] {});
 	}
 }
 
@@ -4097,6 +4113,7 @@ void VoiceRecordBar::installListenStateFilter() {
 		if (!(_send->type() == Ui::SendButton::Type::Send
 			|| _send->type() == Ui::SendButton::Type::Schedule)
 			|| _settingsBox
+			|| _confirmBox
 			|| (_liveText && _liveText->handlesKeys())) {
 			return Result::Continue;
 		}
