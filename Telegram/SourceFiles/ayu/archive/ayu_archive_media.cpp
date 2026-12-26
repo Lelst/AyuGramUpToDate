@@ -1005,7 +1005,7 @@ void CaptureDocument(
 		}
 		const auto activeView = it->second->documentView;
 		const auto docPtr = activeView ? activeView->owner().get() : nullptr;
-		if (!docPtr) {
+		if (!docPtr || docSize <= 0) {
 			startCloudLoader();
 			return;
 		}
@@ -1013,7 +1013,9 @@ void CaptureDocument(
 			docPtr,
 			origin,
 			true);
-		if (!reader || !reader->fullInCache()) {
+		if (!reader
+			|| !reader->fullInCache()
+			|| reader->size() != docSize) {
 			startCloudLoader();
 			return;
 		}
@@ -1662,16 +1664,20 @@ void captureFromCachedMeta(
 		if (it == gActiveCaptures.end()) {
 			return;
 		}
-		if (docId != 0 && dcId != 0) {
-			const auto docPtr = session->data().document(DocumentId(docId));
-			if (!docPtr->isNull()
+		if (docId != 0 && dcId != 0 && docSize > 0) {
+			const auto docPtr = session->data().documentLoaded(
+				DocumentId(docId));
+			if (docPtr
+				&& !docPtr->isNull()
 				&& docPtr->hasRemoteLocation()
 				&& docPtr->useStreamingLoader()) {
 				auto reader = docPtr->owner().streaming().sharedReader(
 					docPtr,
 					origin,
 					true);
-				if (reader && reader->fullInCache()) {
+				if (reader
+					&& reader->fullInCache()
+					&& reader->size() == docSize) {
 					QDir().mkpath(QFileInfo(absPath).absolutePath());
 					RemoveTempFile(tempPath);
 					auto loader = std::make_unique<Storage::StreamedFileDownloader>(
