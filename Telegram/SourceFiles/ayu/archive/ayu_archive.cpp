@@ -750,6 +750,30 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 	return total;
 }
 
+void RemoveOrphanedMediaFile(const QString &relPath) {
+	if (relPath.isEmpty()) {
+		return;
+	}
+	const auto abs = absolutePath(relPath);
+	if (abs.isEmpty()) {
+		return;
+	}
+	if (QFile::exists(abs)) {
+		QFile::remove(abs);
+	}
+	const auto dir = QFileInfo(abs).dir();
+	const auto dialogName = dir.dirName();
+	auto accountDir = dir;
+	if (accountDir.cdUp()) {
+		accountDir.rmdir(dialogName);
+		const auto userName = accountDir.dirName();
+		auto mediaDir = accountDir;
+		if (mediaDir.cdUp() && mediaDir.dirName() == u"media"_q) {
+			mediaDir.rmdir(userName);
+		}
+	}
+}
+
 void RemoveUnreferencedFilesLocked(
 		sqlite3 *db,
 		const std::vector<QString> &paths) {
@@ -1963,21 +1987,30 @@ void updateMediaPaths(
 		const QString &mediaRelPath,
 		int64 mediaSize,
 		const QString &thumbRelPath) {
-	auto deleteMedia = false;
-	auto deleteThumb = false;
+	auto deleteNewMedia = QString();
+	auto deleteNewThumb = QString();
 	auto updated = false;
 
 	{
 		std::lock_guard lock(gArchiveMutex);
-		if (expectedGeneration != gGeneration.load()) {
-			deleteMedia = !mediaRelPath.isEmpty();
-			deleteThumb = !thumbRelPath.isEmpty();
+		if (gShuttingDown.load() || expectedGeneration != gGeneration.load()) {
+			deleteNewMedia = mediaRelPath;
+			deleteNewThumb = thumbRelPath;
 		} else if (const auto db = EnsureDatabaseLocked(false)) {
 			Statement exists(
 				db,
 				"SELECT media_path, thumb_path FROM archived_messages "
 				"WHERE id = ?1 LIMIT 1;");
-			if (exists.valid()) {
+			if (!exists.valid()) {
+				auto obsolete = std::vector<QString>();
+				if (!mediaRelPath.isEmpty()) {
+					obsolete.push_back(mediaRelPath);
+				}
+				if (!thumbRelPath.isEmpty()) {
+					obsolete.push_back(thumbRelPath);
+				}
+				RemoveUnreferencedFilesLocked(db, obsolete);
+			} else {
 				sqlite3_bind_int64(exists.get(), 1, recordId);
 				if (sqlite3_step(exists.get()) == SQLITE_ROW) {
 					const auto currentMedia = ReadQString(exists.get(), 0);
@@ -2005,28 +2038,44 @@ void updateMediaPaths(
 						sqlite3_bind_int64(upd.get(), 4, recordId);
 						updated = (sqlite3_step(upd.get()) == SQLITE_DONE);
 					}
-					if (!mediaRelPath.isEmpty()
-						&& !currentMedia.isEmpty()
-						&& currentMedia != mediaRelPath) {
-						deleteMedia = true;
+					auto obsolete = std::vector<QString>();
+					if (updated) {
+						if (!mediaRelPath.isEmpty()
+							&& !currentMedia.isEmpty()
+							&& currentMedia != mediaRelPath) {
+							obsolete.push_back(currentMedia);
+						}
+						if (!thumbRelPath.isEmpty()
+							&& !currentThumb.isEmpty()
+							&& currentThumb != thumbRelPath) {
+							obsolete.push_back(currentThumb);
+						}
+					} else {
+						if (!mediaRelPath.isEmpty()
+							&& mediaRelPath != currentMedia) {
+							obsolete.push_back(mediaRelPath);
+						}
+						if (!thumbRelPath.isEmpty()
+							&& thumbRelPath != currentThumb) {
+							obsolete.push_back(thumbRelPath);
+						}
+					}
+					if (!obsolete.empty()) {
+						RemoveUnreferencedFilesLocked(db, obsolete);
 					}
 				} else {
-					deleteMedia = !mediaRelPath.isEmpty();
-					deleteThumb = !thumbRelPath.isEmpty();
+					deleteNewMedia = mediaRelPath;
+					deleteNewThumb = thumbRelPath;
 				}
 			}
 		} else {
-			deleteMedia = !mediaRelPath.isEmpty();
-			deleteThumb = !thumbRelPath.isEmpty();
+			deleteNewMedia = mediaRelPath;
+			deleteNewThumb = thumbRelPath;
 		}
 	}
 
-	if (deleteMedia) {
-		QFile::remove(absolutePath(mediaRelPath));
-	}
-	if (deleteThumb) {
-		QFile::remove(absolutePath(thumbRelPath));
-	}
+	RemoveOrphanedMediaFile(deleteNewMedia);
+	RemoveOrphanedMediaFile(deleteNewThumb);
 	if (updated) {
 		NotifyChanges();
 	}
