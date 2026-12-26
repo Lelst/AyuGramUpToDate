@@ -486,9 +486,12 @@ void FiltersMenu::refresh() {
 	// so we have to restore it.
 	_scroll.scrollToY(oldTop);
 
-	if (settings.hideAllChatsFolder()
+	if (active == end(_filters)
+		&& settings.hideAllChatsFolder()
+		&& !_session->openedFolder().current()
+		&& !_session->openedCommunity().current()
 		&& _session->widget()->sessionContent()) {
-		_session->setActiveChatsFilter(filters->lookupId(0));
+		_session->setActiveChatsFilter(filters->defaultId());
 	}
 
 	if (refocus) {
