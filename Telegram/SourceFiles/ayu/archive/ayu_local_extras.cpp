@@ -14,18 +14,19 @@
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_document.h"
+#include "data/data_forum.h"
 #include "data/data_forum_topic.h"
 #include "data/data_media_types.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "data/data_web_page.h"
 #include "history/history.h"
 #include "history/history_item.h"
-#include "lang_auto.h"
+#include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -42,6 +43,8 @@
 
 #include <crl/crl_on_main.h>
 #include <rpl/combine.h>
+#include <rpl/distinct_until_changed.h>
+#include <rpl/filter.h>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -69,8 +72,13 @@ QString gOpenedExtrasPath;
 bool gExtrasQuitConnected = false;
 std::atomic<bool> gExtrasShuttingDown = false;
 
-rpl::event_stream<> &NoteChangesStream() {
-	static auto stream = rpl::event_stream<>();
+struct NoteChange {
+	ID userId = 0;
+	ID dialogId = 0;
+};
+
+rpl::event_stream<NoteChange> &NoteChangesStream() {
+	static auto stream = rpl::event_stream<NoteChange>();
 	return stream;
 }
 
@@ -79,12 +87,12 @@ rpl::event_stream<> &BookmarkChangesStream() {
 	return stream;
 }
 
-void NotifyNoteChanges() {
+void NotifyNoteChanges(ID userId, ID dialogId) {
 	if (gExtrasShuttingDown.load()) {
 		return;
 	}
-	crl::on_main([] {
-		NoteChangesStream().fire({});
+	crl::on_main([=] {
+		NoteChangesStream().fire({ userId, dialogId });
 	});
 }
 
@@ -317,8 +325,8 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 }
 
 [[nodiscard]] int PeerTypeForPeer(not_null<PeerData*> peer) {
-	if (peer->asChannel()) {
-		return 2;
+	if (const auto channel = peer->asChannel()) {
+		return channel->isMegagroup() ? 3 : 2;
 	} else if (peer->asChat()) {
 		return 1;
 	}
@@ -327,15 +335,25 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 
 [[nodiscard]] PeerData *ResolvePeer(
 		not_null<Main::Session*> session,
-		ID dialogId) {
+		ID dialogId,
+		int peerType) {
 	const auto bare = uint64(std::abs(dialogId));
+	if (peerType == 0) {
+		return session->data().userLoaded(UserId(bare));
+	} else if (peerType == 1) {
+		const auto chat = session->data().chatLoaded(ChatId(bare));
+		return chat ? chat->migrateToOrMe().get() : nullptr;
+	} else if (peerType == 2 || peerType == 3) {
+		return session->data().channelLoaded(ChannelId(bare));
+	}
 	if (dialogId >= 0) {
 		return session->data().userLoaded(UserId(bare));
 	}
 	if (const auto channel = session->data().channelLoaded(ChannelId(bare))) {
 		return channel;
 	}
-	return session->data().chatLoaded(ChatId(bare));
+	const auto chat = session->data().chatLoaded(ChatId(bare));
+	return chat ? chat->migrateToOrMe().get() : nullptr;
 }
 
 [[nodiscard]] QString BookmarkPreview(not_null<HistoryItem*> item) {
@@ -358,6 +376,16 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 					: doc->isAudioFile()
 					? tr::ayu_ArchiveMediaFallbackAudio(tr::now)
 					: tr::ayu_ArchiveMediaFallbackDocument(tr::now);
+			} else if (const auto webpage = media->webpage()) {
+				text = !webpage->title.isEmpty()
+					? webpage->title.simplified()
+					: !webpage->siteName.isEmpty()
+					? webpage->siteName.simplified()
+					: !webpage->displayUrl.isEmpty()
+					? webpage->displayUrl.simplified()
+					: webpage->url.simplified();
+			} else {
+				text = media->notificationText().text.simplified();
 			}
 		}
 	}
@@ -499,13 +527,20 @@ QString getPeerNote(ID userId, ID dialogId) {
 	return {};
 }
 
-void setPeerNote(ID userId, ID dialogId, const QString &note) {
+bool setPeerNote(ID userId, ID dialogId, const QString &note) {
 	const auto trimmed = note.trimmed();
+	auto ok = false;
 	{
 		std::lock_guard lock(gExtrasMutex);
+		if (gExtrasShuttingDown.load()) {
+			return false;
+		}
+		if (trimmed.isEmpty() && !gExtrasDb && !QFile::exists(DatabasePath())) {
+			return true;
+		}
 		const auto db = EnsureDatabaseLocked(!trimmed.isEmpty());
 		if (!db) {
-			return;
+			return false;
 		}
 		if (trimmed.isEmpty()) {
 			Statement del(
@@ -514,7 +549,7 @@ void setPeerNote(ID userId, ID dialogId, const QString &note) {
 			if (del.valid()) {
 				sqlite3_bind_int64(del.get(), 1, userId);
 				sqlite3_bind_int64(del.get(), 2, dialogId);
-				sqlite3_step(del.get());
+				ok = (sqlite3_step(del.get()) == SQLITE_DONE);
 			}
 		} else {
 			Statement upsert(
@@ -528,11 +563,14 @@ void setPeerNote(ID userId, ID dialogId, const QString &note) {
 				sqlite3_bind_int64(upsert.get(), 2, dialogId);
 				BindQString(upsert.get(), 3, trimmed);
 				sqlite3_bind_int64(upsert.get(), 4, base::unixtime::now());
-				sqlite3_step(upsert.get());
+				ok = (sqlite3_step(upsert.get()) == SQLITE_DONE);
 			}
 		}
 	}
-	NotifyNoteChanges();
+	if (ok) {
+		NotifyNoteChanges(userId, dialogId);
+	}
+	return ok;
 }
 
 rpl::producer<TextWithEntities> PeerNoteValue(not_null<PeerData*> peer) {
@@ -540,16 +578,20 @@ rpl::producer<TextWithEntities> PeerNoteValue(not_null<PeerData*> peer) {
 	const auto dialogId = getDialogIdFromPeer(peer);
 	return rpl::combine(
 		AyuSettings::getInstance().enableLocalNotesValue(),
-		rpl::single(rpl::empty) | rpl::then(NoteChangesStream().events())
+		rpl::single(rpl::empty) | rpl::then(
+			NoteChangesStream().events()
+			| rpl::filter([=](NoteChange change) {
+				return (change.userId == userId)
+					&& (change.dialogId == dialogId);
+			})
+			| rpl::to_empty)
 	) | rpl::map([=](bool enabled, rpl::empty_value) {
 		if (!enabled) {
-			return TextWithEntities();
+			return tr::marked();
 		}
 		const auto note = getPeerNote(userId, dialogId);
-		return note.isEmpty()
-			? TextWithEntities()
-			: TextWithEntities{ note };
-	});
+		return note.isEmpty() ? tr::marked() : tr::marked(note);
+	}) | rpl::distinct_until_changed();
 }
 
 void ShowPeerNoteBox(
@@ -580,17 +622,28 @@ void ShowPeerNoteBox(
 		});
 
 		const auto save = [=] {
-			setPeerNote(userId, dialogId, field->getLastText());
+			const auto trimmed = field->getLastText().trimmed();
+			if (trimmed.isEmpty() && existing.isEmpty()) {
+				box->closeBox();
+				return;
+			}
+			const auto ok = setPeerNote(userId, dialogId, trimmed);
 			box->closeBox();
-			controller->showToast(tr::ayu_LocalNoteSavedToast(tr::now));
+			if (ok) {
+				controller->showToast(trimmed.isEmpty()
+					? tr::ayu_LocalNoteDeletedToast(tr::now)
+					: tr::ayu_LocalNoteSavedToast(tr::now));
+			}
 		};
 		field->submits() | rpl::on_next(save, field->lifetime());
 
 		if (!existing.isEmpty()) {
 			box->addLeftButton(tr::lng_box_delete(), [=] {
-				setPeerNote(userId, dialogId, QString());
+				const auto ok = setPeerNote(userId, dialogId, QString());
 				box->closeBox();
-				controller->showToast(tr::ayu_LocalNoteDeletedToast(tr::now));
+				if (ok) {
+					controller->showToast(tr::ayu_LocalNoteDeletedToast(tr::now));
+				}
 			}, st::attentionBoxButton);
 		}
 		box->addButton(tr::lng_settings_save(), save);
@@ -621,41 +674,48 @@ bool isBookmarked(not_null<HistoryItem*> item) {
 	return (sqlite3_step(stmt.get()) == SQLITE_ROW);
 }
 
-bool toggleBookmark(not_null<HistoryItem*> item) {
+std::optional<bool> toggleBookmark(not_null<HistoryItem*> item) {
 	const auto peer = item->history()->peer;
 	const auto userId = SessionUserId(&item->history()->session());
 	const auto dialogId = getDialogIdFromPeer(peer);
 	const auto messageId = item->id.bare;
-	const auto topicId = item->topic() ? item->topicRootId().bare : ID(0);
+	const auto topicId = item->history()->isForum()
+		? item->topicRootId().bare
+		: ID(0);
 	const auto preview = BookmarkPreview(item);
-	auto added = false;
+	auto result = std::optional<bool>();
 
 	{
 		std::lock_guard lock(gExtrasMutex);
 		const auto db = EnsureDatabaseLocked(true);
 		if (!db) {
-			return false;
+			return std::nullopt;
 		}
 		Statement find(
 			db,
 			"SELECT id FROM local_bookmarks "
 			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 LIMIT 1;");
+		if (!find.valid()) {
+			return std::nullopt;
+		}
+		sqlite3_bind_int64(find.get(), 1, userId);
+		sqlite3_bind_int64(find.get(), 2, dialogId);
+		sqlite3_bind_int(find.get(), 3, messageId);
 		auto existingId = ID(0);
-		if (find.valid()) {
-			sqlite3_bind_int64(find.get(), 1, userId);
-			sqlite3_bind_int64(find.get(), 2, dialogId);
-			sqlite3_bind_int(find.get(), 3, messageId);
-			if (sqlite3_step(find.get()) == SQLITE_ROW) {
-				existingId = sqlite3_column_int64(find.get(), 0);
-			}
+		const auto rc = sqlite3_step(find.get());
+		if (rc == SQLITE_ROW) {
+			existingId = sqlite3_column_int64(find.get(), 0);
+		} else if (rc != SQLITE_DONE) {
+			return std::nullopt;
 		}
 		if (existingId > 0) {
 			Statement del(db, "DELETE FROM local_bookmarks WHERE id = ?1;");
 			if (del.valid()) {
 				sqlite3_bind_int64(del.get(), 1, existingId);
-				sqlite3_step(del.get());
+				if (sqlite3_step(del.get()) == SQLITE_DONE) {
+					result = false;
+				}
 			}
-			added = false;
 		} else {
 			Statement ins(
 				db,
@@ -673,13 +733,17 @@ bool toggleBookmark(not_null<HistoryItem*> item) {
 				sqlite3_bind_int(ins.get(), 7, item->date());
 				BindQString(ins.get(), 8, preview);
 				sqlite3_bind_int64(ins.get(), 9, base::unixtime::now());
-				added = (sqlite3_step(ins.get()) == SQLITE_DONE);
+				if (sqlite3_step(ins.get()) == SQLITE_DONE) {
+					result = true;
+				}
 			}
 		}
 	}
 
-	NotifyBookmarkChanges();
-	return added;
+	if (result.has_value()) {
+		NotifyBookmarkChanges();
+	}
+	return result;
 }
 
 std::vector<BookmarkEntry> getBookmarks(
@@ -786,7 +850,9 @@ void ShowBookmarksBox(not_null<Window::SessionController*> controller) {
 						list,
 						object_ptr<Ui::FlatLabel>(
 							list,
-							tr::ayu_LocalBookmarksEmpty(),
+							query.trimmed().isEmpty()
+								? tr::ayu_LocalBookmarksEmpty()
+								: tr::lng_inline_bot_no_results(),
 							st::boxLabel),
 						st::boxRowPadding));
 				list->resizeToWidth(
@@ -821,7 +887,7 @@ void ShowBookmarksBox(not_null<Window::SessionController*> controller) {
 					: (peerTitle + u" · "_q + dateText);
 				inner->add(object_ptr<Ui::FlatLabel>(
 					inner,
-					rpl::single(Ui::Text::Bold(header)),
+					rpl::single(tr::bold(header)),
 					st::defaultFlatLabel));
 				inner->add(object_ptr<Ui::FlatLabel>(
 					inner,
@@ -837,12 +903,45 @@ void ShowBookmarksBox(not_null<Window::SessionController*> controller) {
 				});
 
 				const auto dialogId = entry.dialogId;
+				const auto peerType = entry.peerType;
+				const auto topicId = MsgId(entry.topicId);
 				const auto messageId = MsgId(entry.messageId);
 				rowWrap->setClickedCallback([=] {
 					if (const auto peer = ResolvePeer(
 							&controller->session(),
-							dialogId)) {
+							dialogId,
+							peerType)) {
 						box->closeBox();
+						if (topicId > 0) {
+							if (const auto forum = peer->forum()) {
+								if (const auto topic = forum->topicFor(topicId)) {
+									controller->showTopic(
+										topic,
+										messageId,
+										Window::SectionShow::Way::Forward);
+									return;
+								}
+								forum->requestTopic(
+									topicId,
+									crl::guard(controller, [=] {
+										const auto f = peer->forum();
+										if (const auto loaded = f
+											? f->topicFor(topicId)
+											: nullptr) {
+											controller->showTopic(
+												loaded,
+												messageId,
+												Window::SectionShow::Way::Forward);
+										} else {
+											controller->showPeerHistory(
+												peer,
+												Window::SectionShow::Way::Forward,
+												messageId);
+										}
+									}));
+								return;
+							}
+						}
 						controller->showPeerHistory(
 							peer,
 							Window::SectionShow::Way::Forward,

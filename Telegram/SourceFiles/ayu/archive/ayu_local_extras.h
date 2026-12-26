@@ -12,6 +12,7 @@
 #include <QString>
 #include <rpl/producer.h>
 
+#include <optional>
 #include <vector>
 
 class HistoryItem;
@@ -48,7 +49,7 @@ void initialize();
 void shutdown();
 
 [[nodiscard]] QString getPeerNote(ID userId, ID dialogId);
-void setPeerNote(ID userId, ID dialogId, const QString &note);
+bool setPeerNote(ID userId, ID dialogId, const QString &note);
 [[nodiscard]] rpl::producer<TextWithEntities> PeerNoteValue(
 	not_null<PeerData*> peer);
 void ShowPeerNoteBox(
@@ -56,7 +57,7 @@ void ShowPeerNoteBox(
 	not_null<PeerData*> peer);
 
 [[nodiscard]] bool isBookmarked(not_null<HistoryItem*> item);
-[[nodiscard]] bool toggleBookmark(not_null<HistoryItem*> item);
+[[nodiscard]] std::optional<bool> toggleBookmark(not_null<HistoryItem*> item);
 [[nodiscard]] std::vector<BookmarkEntry> getBookmarks(
 	ID userId,
 	const QString &searchQuery = QString());

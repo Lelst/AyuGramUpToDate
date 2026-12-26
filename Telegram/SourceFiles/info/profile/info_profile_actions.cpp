@@ -1524,11 +1524,12 @@ void AddLocalNoteEditControls(
 			.handler = [=] {
 				const auto userId = ID(
 					peer->session().userId().bare & PeerId::kChatTypeMask);
-				AyuLocalExtras::setPeerNote(
-					userId,
-					getDialogIdFromPeer(peer),
-					QString());
-				controller->showToast(tr::ayu_LocalNoteDeletedToast(tr::now));
+				if (AyuLocalExtras::setPeerNote(
+						userId,
+						getDialogIdFromPeer(peer),
+						QString())) {
+					controller->showToast(tr::ayu_LocalNoteDeletedToast(tr::now));
+				}
 			},
 			.icon = &st::menuIconDelete,
 			.isAttention = true,
@@ -1968,7 +1969,10 @@ BlockPart DetailsFiller::makeInfo() {
 
 			auto localNote = addInfoLine(
 				tr::ayu_LocalNoteLabel(),
-				AyuLocalExtras::PeerNoteValue(user));
+				AyuLocalExtras::PeerNoteValue(user),
+				st::infoLabeled,
+				st::infoProfileLabeledPadding,
+				st::popupMenuWithIcons);
 			AddLocalNoteEditControls(controller, user, localNote, fitLabelToButton);
 		}
 	} else {
@@ -2090,7 +2094,10 @@ BlockPart DetailsFiller::makeInfo() {
 
 			auto localNote = addInfoLine(
 				tr::ayu_LocalNoteLabel(),
-				AyuLocalExtras::PeerNoteValue(_peer));
+				AyuLocalExtras::PeerNoteValue(_peer),
+				st::infoLabeled,
+				st::infoProfileLabeledPadding,
+				st::popupMenuWithIcons);
 			AddLocalNoteEditControls(controller, _peer, localNote, fitLabelToButton);
 		}
 

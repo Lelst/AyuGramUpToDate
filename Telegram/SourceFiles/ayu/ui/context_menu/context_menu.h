@@ -48,7 +48,8 @@ void AddDeleteOwnMessagesAction(
 void AddHistoryAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item);
 void AddArchiveAndBookmarkActions(
 	not_null<Ui::PopupMenu*> menu,
-	HistoryItem *item);
+	HistoryItem *item,
+	bool hasDocumentFinderAction = false);
 void AddHideMessageAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item);
 void AddUserMessagesAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item);
 void AddMessageDetailsAction(
