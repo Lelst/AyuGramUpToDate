@@ -2350,6 +2350,20 @@ void injectArchivedMessagesIntoSlice(
 		return;
 	}
 
+	const auto rawMessages = result.match([](
+			const MTPDmessages_messages &data) {
+		return &data.vmessages().v;
+	}, [](const MTPDmessages_messagesSlice &data) {
+		return &data.vmessages().v;
+	}, [](const MTPDmessages_channelMessages &data) {
+		return &data.vmessages().v;
+	}, [](const MTPDmessages_messagesNotModified &) {
+		return static_cast<const QVector<MTPMessage>*>(nullptr);
+	});
+	if (!rawMessages) {
+		return;
+	}
+
 	const auto allReturned = (result.type() == mtpc_messages_messages);
 	const auto inexact = [&] {
 		if (result.type() == mtpc_messages_messagesSlice) {
@@ -2365,13 +2379,13 @@ void injectArchivedMessagesIntoSlice(
 		effectiveRange = MsgRange{ MsgId(0), ServerMaxMsgId };
 	} else if (!inexact) {
 		constexpr auto kHistoryLimit = 50;
-		const auto liveCount = int(messageIds.size());
+		const auto rawCount = int(rawMessages->size());
 		if (direction == Data::LoadDirection::Before) {
-			if (liveCount < kHistoryLimit) {
+			if (rawCount < kHistoryLimit) {
 				effectiveRange.from = MsgId(0);
 			}
 		} else if (direction == Data::LoadDirection::After) {
-			if (liveCount < kHistoryLimit) {
+			if (rawCount < kHistoryLimit) {
 				effectiveRange.till = ServerMaxMsgId;
 			}
 		} else {
@@ -2379,21 +2393,25 @@ void injectArchivedMessagesIntoSlice(
 				messageId.bare,
 				int64(0),
 				int64(0x3FFFFFFF)));
-			const auto newerHalf = kHistoryLimit / 2;
-			const auto olderHalf = kHistoryLimit - newerHalf;
-			auto newerCount = 0;
-			auto olderCount = 0;
-			for (const auto id : messageIds) {
-				if (id >= pivot) {
-					++newerCount;
-				} else {
-					++olderCount;
+			if (pivot > 0) {
+				const auto newerHalf = kHistoryLimit / 2;
+				const auto olderHalf = kHistoryLimit - newerHalf;
+				auto newerCount = 0;
+				auto olderCount = 0;
+				for (const auto &message : *rawMessages) {
+					if (IdFromMessage(message) >= pivot) {
+						++newerCount;
+					} else {
+						++olderCount;
+					}
 				}
-			}
-			if (olderCount < olderHalf) {
-				effectiveRange.from = MsgId(0);
-			}
-			if (newerCount < newerHalf) {
+				if (olderCount < olderHalf) {
+					effectiveRange.from = MsgId(0);
+				}
+				if (newerCount < newerHalf) {
+					effectiveRange.till = ServerMaxMsgId;
+				}
+			} else {
 				effectiveRange.till = ServerMaxMsgId;
 			}
 		}
@@ -2439,7 +2457,7 @@ void injectArchivedMessagesIntoSlice(
 
 	auto promoteRange = std::optional<MsgRange>();
 	if (!inexact) {
-		if (allReturned || messageIds.empty()) {
+		if (allReturned || rawMessages->empty()) {
 			if (direction == Data::LoadDirection::Before) {
 				if (messageId == 0) {
 					promoteRange = MsgRange{ MsgId(1), ServerMaxMsgId };
@@ -2461,7 +2479,7 @@ void injectArchivedMessagesIntoSlice(
 			} else if (allReturned || fullCount == 0) {
 				promoteRange = MsgRange{ MsgId(1), ServerMaxMsgId };
 			}
-		} else {
+		} else if (!messageIds.empty()) {
 			const auto [minIt, maxIt] = std::minmax_element(
 				messageIds.begin(),
 				messageIds.end());
