@@ -839,10 +839,15 @@ void History::destroyMessagesBySublist(not_null<PeerData*> sublistPeer) {
 
 void History::destroyDeletedMessages(MsgId topicRootId) {
 	auto toDestroy = std::vector<not_null<HistoryItem*>>();
+	auto toRevert = std::vector<not_null<HistoryItem*>>();
 	for (const auto &message : _items) {
-		if ((message->isDeleted() || message->isRestoredFromArchive())
-			&& (!topicRootId || message->topicRootId() == topicRootId)) {
+		if (topicRootId && message->topicRootId() != topicRootId) {
+			continue;
+		}
+		if (message->isDeleted()) {
 			toDestroy.push_back(message.get());
+		} else if (message->isRestoredFromArchive()) {
+			toRevert.push_back(message.get());
 		}
 	}
 	if (!toDestroy.empty()) {
@@ -850,6 +855,9 @@ void History::destroyDeletedMessages(MsgId topicRootId) {
 	}
 	for (const auto &item : toDestroy) {
 		item->destroy();
+	}
+	for (const auto &item : toRevert) {
+		item->clearArchivedMedia();
 	}
 }
 
