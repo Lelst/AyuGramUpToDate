@@ -196,7 +196,6 @@ private:
 	QImage _result;
 	std::shared_ptr<Media::Encode::VideoSource> _resultVideo;
 	QImage _ellipseMask;
-	std::array<QImage, 4> _roundingCorners;
 	std::unique_ptr<Media::Streaming::Instance> _streamed;
 	PhotoData *_streamedPhoto = nullptr;
 

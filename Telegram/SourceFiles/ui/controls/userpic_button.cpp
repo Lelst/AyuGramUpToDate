@@ -45,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/cached_round_corners.h"
 #include "ui/empty_userpic.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
@@ -755,17 +756,14 @@ void UserpicButton::paintUserpicFrame(QPainter &p, QPoint photoPosition) {
 		if (ayuOverride) {
 			AyuUserpic::ApplyFrameRounding(
 				request,
-				_roundingCorners,
 				_ellipseMask,
 				size);
 		} else if (_shape == PeerUserpicShape::Monoforum) {
 		} else if (useForumShape()) {
 			const auto radius = int(_st.photoSize
 				* Ui::ForumUserpicRadiusMultiplier());
-			if (_roundingCorners[0].width() != radius * ratio) {
-				_roundingCorners = Images::CornersMask(radius);
-			}
-			request.rounding = Images::CornersMaskRef(_roundingCorners);
+			request.rounding = Images::CornersMaskRef(
+				Ui::CachedCornersMasks(radius));
 		} else {
 			if (_ellipseMask.size() != request.outer) {
 				_ellipseMask = Images::EllipseMask(size);
@@ -774,7 +772,7 @@ void UserpicButton::paintUserpicFrame(QPainter &p, QPoint photoPosition) {
 		}
 		auto frame = _streamed->frame(request);
 
-		if (_shape == PeerUserpicShape::Monoforum) {
+		if (!ayuOverride && _shape == PeerUserpicShape::Monoforum) {
 			if (_monoforumMask.isNull()) {
 				_monoforumMask = MonoforumShapeMask(request.resize);
 			}
