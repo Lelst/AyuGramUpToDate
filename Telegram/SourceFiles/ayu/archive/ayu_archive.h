@@ -142,6 +142,16 @@ void removeFalseDeletedForLiveIds(
 	ID userId,
 	ID dialogId,
 	const std::vector<MsgId> &liveIds);
+void discardCachedMessages(
+	ID userId,
+	ID dialogId,
+	const std::vector<MsgId> &messageIds);
+void discardCachedMessagesByDates(
+	ID userId,
+	ID dialogId,
+	int minDate,
+	int maxDate);
+void discardCachedDialog(ID userId, ID dialogId);
 
 [[nodiscard]] QString getPeerTitle(ID userId, ID dialogId);
 

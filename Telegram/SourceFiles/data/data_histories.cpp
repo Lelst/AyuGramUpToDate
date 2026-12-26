@@ -37,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/notifications_manager.h"
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_worker.h"
 #include "ayu/data/messages_storage.h"
@@ -861,6 +862,15 @@ void Histories::deleteMessages(
 		not_null<History*> history,
 		const QVector<MTPint> &ids,
 		bool revoke) {
+	auto discardIds = std::vector<MsgId>();
+	discardIds.reserve(ids.size());
+	for (const auto &id : ids) {
+		discardIds.push_back(MsgId(id.v));
+	}
+	AyuArchive::discardCachedMessages(
+		ID(session().userId().bare & PeerId::kChatTypeMask),
+		getDialogIdFromPeer(history->peer),
+		discardIds);
 	sendRequest(history, RequestType::Delete, [=](Fn<void()> finish) {
 		const auto done = [=](const MTPmessages_AffectedMessages &result) {
 			session().api().applyAffectedMessages(history->peer, result);
@@ -887,6 +897,9 @@ void Histories::deleteAllMessages(
 		MsgId deleteTillId,
 		bool justClear,
 		bool revoke) {
+	AyuArchive::discardCachedDialog(
+		ID(session().userId().bare & PeerId::kChatTypeMask),
+		getDialogIdFromPeer(history->peer));
 	sendRequest(history, RequestType::Delete, [=](Fn<void()> finish) {
 		const auto peer = history->peer;
 		const auto chat = peer->asChat();
@@ -1006,6 +1019,11 @@ void Histories::deleteMessagesByDates(
 		}).fail(finish).send();
 	});
 	history->destroyMessagesByDates(minDate, maxDate);
+	AyuArchive::discardCachedMessagesByDates(
+		ID(session().userId().bare & PeerId::kChatTypeMask),
+		getDialogIdFromPeer(history->peer),
+		minDate,
+		maxDate);
 }
 
 void Histories::deleteMessages(const MessageIdsList &ids, bool revoke) {

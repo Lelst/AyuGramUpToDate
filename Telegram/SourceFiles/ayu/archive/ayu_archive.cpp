@@ -2425,6 +2425,122 @@ void removeFalseDeletedForLiveIds(
 	}
 }
 
+void discardCachedMessages(
+		ID userId,
+		ID dialogId,
+		const std::vector<MsgId> &messageIds) {
+	if (messageIds.empty() || gShuttingDown.load()) {
+		return;
+	}
+	auto idSet = base::flat_set<int>();
+	idSet.reserve(messageIds.size());
+	for (const auto msgId : messageIds) {
+		if (IsServerMsgId(msgId)) {
+			idSet.emplace(msgId.bare);
+		}
+	}
+	if (idSet.empty()) {
+		return;
+	}
+	std::lock_guard lock(gArchiveMutex);
+	{
+		std::lock_guard pendingLock(gPendingMutex);
+		std::erase_if(gPendingSnapshots, [&](const CachedSnapshot &s) {
+			return (s.userId == userId)
+				&& (s.dialogId == dialogId)
+				&& idSet.contains(s.messageId);
+		});
+	}
+	const auto db = EnsureDatabaseLocked(false);
+	if (!db) {
+		return;
+	}
+	auto tx = Transaction(db);
+	if (!tx.active()) {
+		return;
+	}
+	Statement del(
+		db,
+		"DELETE FROM cached_messages "
+		"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3;");
+	if (!del.valid()) {
+		return;
+	}
+	for (const auto msgId : idSet) {
+		sqlite3_reset(del.get());
+		sqlite3_clear_bindings(del.get());
+		sqlite3_bind_int64(del.get(), 1, userId);
+		sqlite3_bind_int64(del.get(), 2, dialogId);
+		sqlite3_bind_int(del.get(), 3, msgId);
+		sqlite3_step(del.get());
+	}
+	if (!tx.commit()) {
+		return;
+	}
+}
+
+void discardCachedMessagesByDates(
+		ID userId,
+		ID dialogId,
+		int minDate,
+		int maxDate) {
+	if (gShuttingDown.load()) {
+		return;
+	}
+	std::lock_guard lock(gArchiveMutex);
+	{
+		std::lock_guard pendingLock(gPendingMutex);
+		std::erase_if(gPendingSnapshots, [&](const CachedSnapshot &s) {
+			return (s.userId == userId)
+				&& (s.dialogId == dialogId)
+				&& (s.date > minDate)
+				&& (s.date < maxDate);
+		});
+	}
+	const auto db = EnsureDatabaseLocked(false);
+	if (!db) {
+		return;
+	}
+	Statement del(
+		db,
+		"DELETE FROM cached_messages "
+		"WHERE user_id = ?1 AND dialog_id = ?2 "
+		"AND date > ?3 AND date < ?4;");
+	if (del.valid()) {
+		sqlite3_bind_int64(del.get(), 1, userId);
+		sqlite3_bind_int64(del.get(), 2, dialogId);
+		sqlite3_bind_int(del.get(), 3, minDate);
+		sqlite3_bind_int(del.get(), 4, maxDate);
+		sqlite3_step(del.get());
+	}
+}
+
+void discardCachedDialog(ID userId, ID dialogId) {
+	if (gShuttingDown.load()) {
+		return;
+	}
+	std::lock_guard lock(gArchiveMutex);
+	{
+		std::lock_guard pendingLock(gPendingMutex);
+		std::erase_if(gPendingSnapshots, [&](const CachedSnapshot &s) {
+			return (s.userId == userId) && (s.dialogId == dialogId);
+		});
+	}
+	const auto db = EnsureDatabaseLocked(false);
+	if (!db) {
+		return;
+	}
+	Statement del(
+		db,
+		"DELETE FROM cached_messages "
+		"WHERE user_id = ?1 AND dialog_id = ?2;");
+	if (del.valid()) {
+		sqlite3_bind_int64(del.get(), 1, userId);
+		sqlite3_bind_int64(del.get(), 2, dialogId);
+		sqlite3_step(del.get());
+	}
+}
+
 QString getPeerTitle(ID userId, ID dialogId) {
 	std::lock_guard lock(gArchiveMutex);
 	const auto db = EnsureDatabaseLocked(false);
