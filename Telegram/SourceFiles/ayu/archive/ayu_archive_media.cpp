@@ -54,6 +54,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMimeDatabase>
+#include <QtCore/QTextBoundaryFinder>
 
 #include <algorithm>
 #include <atomic>
@@ -2798,8 +2799,39 @@ void restoreExpiredMedia(
 
 namespace {
 
-[[nodiscard]] bool IsDiffWordChar(QChar ch) {
-	return ch.isLetterOrNumber() || ch == QChar('_');
+[[nodiscard]] bool IsDiffNewlineGrapheme(
+		const QString &text,
+		int start,
+		int end) {
+	return (text[start] == QChar('\n'))
+		|| ((end - start == 2)
+			&& (text[start] == QChar('\r'))
+			&& (text[start + 1] == QChar('\n')));
+}
+
+[[nodiscard]] bool IsDiffWordGrapheme(
+		const QString &text,
+		int start,
+		int end) {
+	if (start >= end) {
+		return false;
+	}
+	const auto first = text[start];
+	auto ucs4 = uint(first.unicode());
+	if (first.isHighSurrogate()
+		&& (start + 1 < end)
+		&& text[start + 1].isLowSurrogate()) {
+		ucs4 = QChar::surrogateToUcs4(ucs4, text[start + 1].unicode());
+	}
+	if (!QChar::isLetterOrNumber(ucs4) && ucs4 != uint('_')) {
+		return false;
+	}
+	for (auto i = start + 1; i < end; ++i) {
+		if (text[i] == QChar(0xFE0F) || text[i] == QChar(0x20E3)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 [[nodiscard]] bool IsDiffApostrophe(QChar ch) {
@@ -2809,34 +2841,62 @@ namespace {
 [[nodiscard]] std::vector<QString> TokenizeForDiff(const QString &text) {
 	auto tokens = std::vector<QString>();
 	const auto len = int(text.size());
-	for (auto i = 0; i < len;) {
-		const auto ch = text[i];
-		if (ch == QChar('\n')) {
-			tokens.push_back(u"\n"_q);
+	if (len == 0) {
+		return tokens;
+	}
+	auto boundaries = std::vector<int>();
+	boundaries.push_back(0);
+	auto finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, text);
+	for (auto next = finder.toNextBoundary()
+		; next > 0
+		; next = finder.toNextBoundary()) {
+		boundaries.push_back(int(next));
+	}
+	if (boundaries.back() < len) {
+		boundaries.push_back(len);
+	}
+	const auto count = int(boundaries.size()) - 1;
+	for (auto i = 0; i < count;) {
+		const auto start = boundaries[i];
+		const auto end = boundaries[i + 1];
+		if (IsDiffNewlineGrapheme(text, start, end)) {
+			tokens.push_back(text.mid(start, end - start));
 			++i;
-		} else if (ch.isSpace()) {
-			const auto start = i;
-			while (i < len && text[i].isSpace() && text[i] != QChar('\n')) {
+		} else if (text[start].isSpace()) {
+			const auto runStart = start;
+			++i;
+			while (i < count) {
+				const auto s = boundaries[i];
+				const auto e = boundaries[i + 1];
+				if (IsDiffNewlineGrapheme(text, s, e) || !text[s].isSpace()) {
+					break;
+				}
 				++i;
 			}
-			tokens.push_back(text.mid(start, i - start));
-		} else if (IsDiffWordChar(ch)) {
-			const auto start = i;
-			while (i < len) {
-				if (IsDiffWordChar(text[i])) {
+			tokens.push_back(text.mid(runStart, boundaries[i] - runStart));
+		} else if (IsDiffWordGrapheme(text, start, end)) {
+			const auto runStart = start;
+			++i;
+			while (i < count) {
+				const auto s = boundaries[i];
+				const auto e = boundaries[i + 1];
+				if (IsDiffWordGrapheme(text, s, e)) {
 					++i;
-				} else if (i > start
-					&& i + 1 < len
-					&& IsDiffApostrophe(text[i])
-					&& IsDiffWordChar(text[i + 1])) {
+				} else if ((e - s == 1)
+					&& IsDiffApostrophe(text[s])
+					&& (i + 1 < count)
+					&& IsDiffWordGrapheme(
+						text,
+						boundaries[i + 1],
+						boundaries[i + 2])) {
 					++i;
 				} else {
 					break;
 				}
 			}
-			tokens.push_back(text.mid(start, i - start));
+			tokens.push_back(text.mid(runStart, boundaries[i] - runStart));
 		} else {
-			tokens.push_back(text.mid(i, 1));
+			tokens.push_back(text.mid(start, end - start));
 			++i;
 		}
 	}
