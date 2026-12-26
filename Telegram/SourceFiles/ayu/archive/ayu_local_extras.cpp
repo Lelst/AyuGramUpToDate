@@ -52,8 +52,10 @@
 #include <QtGui/QPainter>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
+#include <string>
 
 namespace AyuLocalExtras {
 namespace {
@@ -65,6 +67,7 @@ std::mutex gExtrasMutex;
 sqlite3 *gExtrasDb = nullptr;
 QString gOpenedExtrasPath;
 bool gExtrasQuitConnected = false;
+std::atomic<bool> gExtrasShuttingDown = false;
 
 rpl::event_stream<> &NoteChangesStream() {
 	static auto stream = rpl::event_stream<>();
@@ -77,48 +80,116 @@ rpl::event_stream<> &BookmarkChangesStream() {
 }
 
 void NotifyNoteChanges() {
+	if (gExtrasShuttingDown.load()) {
+		return;
+	}
 	crl::on_main([] {
 		NoteChangesStream().fire({});
 	});
 }
 
 void NotifyBookmarkChanges() {
+	if (gExtrasShuttingDown.load()) {
+		return;
+	}
 	crl::on_main([] {
 		BookmarkChangesStream().fire({});
 	});
 }
 
+[[nodiscard]] bool ExecSql(sqlite3 *db, const char *sql) {
+	char *error = nullptr;
+	const auto rc = sqlite3_exec(db, sql, nullptr, nullptr, &error);
+	if (rc != SQLITE_OK) {
+		LOG(("AyuLocalExtras: SQL error: %1")
+			.arg(error ? QString::fromUtf8(error) : u"unknown"_q));
+		sqlite3_free(error);
+		return false;
+	}
+	return true;
+}
+
 class Statement final {
 public:
-	Statement(sqlite3 *db, const char *sql) {
-		if (db && sqlite3_prepare_v2(db, sql, -1, &_stmt, nullptr) != SQLITE_OK) {
-			LOG(("AyuLocalExtras: Failed to prepare SQL: %1")
-				.arg(QString::fromUtf8(sqlite3_errmsg(db))));
-			_stmt = nullptr;
-		}
-	}
-
+	Statement(sqlite3 *db, const char *sql);
 	Statement(const Statement &) = delete;
 	Statement &operator=(const Statement &) = delete;
+	~Statement();
 
-	~Statement() {
-		if (_stmt) {
-			sqlite3_finalize(_stmt);
-		}
-	}
-
-	[[nodiscard]] bool valid() const {
-		return (_stmt != nullptr);
-	}
-
-	[[nodiscard]] sqlite3_stmt *get() const {
-		return _stmt;
-	}
+	[[nodiscard]] bool valid() const;
+	[[nodiscard]] sqlite3_stmt *get() const;
 
 private:
 	sqlite3_stmt *_stmt = nullptr;
 
 };
+
+class Transaction final {
+public:
+	explicit Transaction(sqlite3 *db);
+	Transaction(const Transaction &) = delete;
+	Transaction &operator=(const Transaction &) = delete;
+	~Transaction();
+
+	[[nodiscard]] bool active() const;
+	[[nodiscard]] bool commit();
+
+private:
+	sqlite3 *_db = nullptr;
+	bool _active = false;
+	bool _committed = false;
+
+};
+
+Statement::Statement(sqlite3 *db, const char *sql) {
+	if (db && sqlite3_prepare_v2(db, sql, -1, &_stmt, nullptr) != SQLITE_OK) {
+		LOG(("AyuLocalExtras: Failed to prepare SQL: %1")
+			.arg(QString::fromUtf8(sqlite3_errmsg(db))));
+		_stmt = nullptr;
+	}
+}
+
+Statement::~Statement() {
+	if (_stmt) {
+		sqlite3_finalize(_stmt);
+	}
+}
+
+bool Statement::valid() const {
+	return (_stmt != nullptr);
+}
+
+sqlite3_stmt *Statement::get() const {
+	return _stmt;
+}
+
+Transaction::Transaction(sqlite3 *db)
+: _db(db)
+, _active(db && ExecSql(db, "BEGIN IMMEDIATE;")) {
+}
+
+Transaction::~Transaction() {
+	if (_active && !_committed && _db && !sqlite3_get_autocommit(_db)) {
+		if (!ExecSql(_db, "ROLLBACK;")) {
+			LOG(("AyuLocalExtras: Failed to roll back transaction"));
+		}
+	}
+}
+
+bool Transaction::active() const {
+	return _active;
+}
+
+bool Transaction::commit() {
+	if (!_active || _committed || !_db) {
+		return false;
+	}
+	if (!ExecSql(_db, "COMMIT;")) {
+		return false;
+	}
+	_committed = true;
+	return true;
+}
 
 void BindQString(sqlite3_stmt *stmt, int index, const QString &value) {
 	const auto utf8 = value.toUtf8();
@@ -143,16 +214,10 @@ void BindQString(sqlite3_stmt *stmt, int index, const QString &value) {
 	return AyuArchive::rootPath() + u"/local_extras.db"_q;
 }
 
-[[nodiscard]] bool ExecSql(sqlite3 *db, const char *sql) {
-	char *error = nullptr;
-	const auto rc = sqlite3_exec(db, sql, nullptr, nullptr, &error);
-	if (rc != SQLITE_OK) {
-		LOG(("AyuLocalExtras: SQL error: %1")
-			.arg(error ? QString::fromUtf8(error) : u"unknown"_q));
-		sqlite3_free(error);
-		return false;
+void ExecPragma(sqlite3 *db, const char *sql) {
+	if (!ExecSql(db, sql)) {
+		LOG(("AyuLocalExtras: Pragma failed: %1").arg(QString::fromLatin1(sql)));
 	}
-	return true;
 }
 
 void CloseLocked(bool checkpoint) {
@@ -174,6 +239,9 @@ void CloseLocked(bool checkpoint) {
 }
 
 sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
+	if (gExtrasShuttingDown.load()) {
+		return nullptr;
+	}
 	const auto dbPath = DatabasePath();
 	if (gExtrasDb) {
 		if (gOpenedExtrasPath != dbPath || !QFile::exists(dbPath)) {
@@ -202,9 +270,9 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 		return nullptr;
 	}
 	gOpenedExtrasPath = dbPath;
-	(void)ExecSql(gExtrasDb, "PRAGMA busy_timeout=5000;");
-	(void)ExecSql(gExtrasDb, "PRAGMA journal_mode=WAL;");
-	(void)ExecSql(gExtrasDb, "PRAGMA synchronous=NORMAL;");
+	ExecPragma(gExtrasDb, "PRAGMA busy_timeout=5000;");
+	ExecPragma(gExtrasDb, "PRAGMA journal_mode=WAL;");
+	ExecPragma(gExtrasDb, "PRAGMA synchronous=NORMAL;");
 	const char *schemaSql = R"SQL(
 		CREATE TABLE IF NOT EXISTS peer_notes (
 			user_id INTEGER NOT NULL,
@@ -228,6 +296,14 @@ sqlite3 *EnsureDatabaseLocked(bool createIfMissing) {
 		);
 		CREATE INDEX IF NOT EXISTS idx_bookmarks_user_time
 			ON local_bookmarks (user_id, created_at DESC);
+		CREATE TABLE IF NOT EXISTS faved_sticker_origins (
+			user_id INTEGER NOT NULL,
+			document_id INTEGER NOT NULL,
+			set_id INTEGER NOT NULL,
+			set_access_hash INTEGER NOT NULL,
+			on_server INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (user_id, document_id)
+		);
 	)SQL";
 	if (!ExecSql(gExtrasDb, schemaSql)) {
 		CloseLocked(false);
@@ -399,6 +475,7 @@ void initialize() {
 
 void shutdown() {
 	std::lock_guard lock(gExtrasMutex);
+	gExtrasShuttingDown.store(true);
 	CloseLocked(true);
 }
 
@@ -831,6 +908,133 @@ void ShowBookmarksBox(not_null<Window::SessionController*> controller) {
 			search->entity()->setFocusFast();
 		});
 	}));
+}
+
+std::vector<FavedStickerOrigin> getFavedStickerOrigins(ID userId) {
+	std::lock_guard lock(gExtrasMutex);
+	const auto db = EnsureDatabaseLocked(false);
+	if (!db) {
+		return {};
+	}
+	Statement stmt(
+		db,
+		"SELECT document_id, set_id, set_access_hash, on_server "
+		"FROM faved_sticker_origins WHERE user_id = ?1;");
+	if (!stmt.valid()) {
+		return {};
+	}
+	sqlite3_bind_int64(stmt.get(), 1, userId);
+	auto result = std::vector<FavedStickerOrigin>();
+	while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+		result.push_back({
+			.documentId = static_cast<uint64>(
+				sqlite3_column_int64(stmt.get(), 0)),
+			.setId = static_cast<uint64>(
+				sqlite3_column_int64(stmt.get(), 1)),
+			.setAccessHash = static_cast<uint64>(
+				sqlite3_column_int64(stmt.get(), 2)),
+			.onServer = (sqlite3_column_int(stmt.get(), 3) != 0),
+		});
+	}
+	return result;
+}
+
+void syncFavedStickerOrigins(
+		ID userId,
+		const std::vector<FavedStickerOrigin> &origins) {
+	std::lock_guard lock(gExtrasMutex);
+	const auto db = EnsureDatabaseLocked(!origins.empty());
+	if (!db) {
+		return;
+	}
+	Transaction tx(db);
+	if (!tx.active()) {
+		return;
+	}
+	if (origins.empty()) {
+		{
+			Statement del(
+				db,
+				"DELETE FROM faved_sticker_origins WHERE user_id = ?1;");
+			if (!del.valid()) {
+				return;
+			}
+			sqlite3_bind_int64(del.get(), 1, userId);
+			if (sqlite3_step(del.get()) != SQLITE_DONE) {
+				return;
+			}
+		}
+		if (!tx.commit()) {
+			LOG(("AyuLocalExtras: Failed to commit faved sticker clear"));
+		}
+		return;
+	}
+	{
+		Statement upsert(
+			db,
+			"INSERT INTO faved_sticker_origins ("
+			"user_id, document_id, set_id, set_access_hash, on_server"
+			") VALUES (?1, ?2, ?3, ?4, ?5) "
+			"ON CONFLICT(user_id, document_id) DO UPDATE SET "
+			"set_id = CASE WHEN excluded.set_id != 0 "
+			"THEN excluded.set_id ELSE faved_sticker_origins.set_id END, "
+			"set_access_hash = CASE WHEN excluded.set_id != 0 "
+			"THEN excluded.set_access_hash "
+			"ELSE faved_sticker_origins.set_access_hash END, "
+			"on_server = excluded.on_server;");
+		if (!upsert.valid()) {
+			return;
+		}
+		for (const auto &entry : origins) {
+			sqlite3_reset(upsert.get());
+			sqlite3_clear_bindings(upsert.get());
+			sqlite3_bind_int64(upsert.get(), 1, userId);
+			sqlite3_bind_int64(
+				upsert.get(),
+				2,
+				static_cast<sqlite3_int64>(entry.documentId));
+			sqlite3_bind_int64(
+				upsert.get(),
+				3,
+				static_cast<sqlite3_int64>(entry.setId));
+			sqlite3_bind_int64(
+				upsert.get(),
+				4,
+				static_cast<sqlite3_int64>(entry.setAccessHash));
+			sqlite3_bind_int(upsert.get(), 5, entry.onServer ? 1 : 0);
+			if (sqlite3_step(upsert.get()) != SQLITE_DONE) {
+				return;
+			}
+		}
+		auto deleteSql = std::string(
+			"DELETE FROM faved_sticker_origins "
+			"WHERE user_id = ?1 AND document_id NOT IN (");
+		for (auto i = 0; i != int(origins.size()); ++i) {
+			if (i > 0) {
+				deleteSql += ',';
+			}
+			deleteSql += '?';
+			deleteSql += std::to_string(i + 2);
+		}
+		deleteSql += ");";
+		Statement prune(db, deleteSql.c_str());
+		if (!prune.valid()) {
+			return;
+		}
+		sqlite3_bind_int64(prune.get(), 1, userId);
+		for (auto i = 0; i != int(origins.size()); ++i) {
+			sqlite3_bind_int64(
+				prune.get(),
+				i + 2,
+				static_cast<sqlite3_int64>(origins[i].documentId));
+		}
+		if (sqlite3_step(prune.get()) != SQLITE_DONE) {
+			return;
+		}
+	}
+	if (!tx.commit()) {
+		LOG(("AyuLocalExtras: Failed to commit faved sticker sync"));
+	}
 }
 
 QString CleanTrackingUrl(const QString &url) {

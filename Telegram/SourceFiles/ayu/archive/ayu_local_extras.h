@@ -7,6 +7,7 @@
 #pragma once
 
 #include "ayu/data/entities.h"
+#include "base/basic_types.h"
 
 #include <QString>
 #include <rpl/producer.h>
@@ -36,6 +37,13 @@ struct BookmarkEntry {
 	int createdAt = 0;
 };
 
+struct FavedStickerOrigin {
+	uint64 documentId = 0;
+	uint64 setId = 0;
+	uint64 setAccessHash = 0;
+	bool onServer = false;
+};
+
 void initialize();
 void shutdown();
 
@@ -55,6 +63,11 @@ void ShowPeerNoteBox(
 void removeBookmark(ID bookmarkId);
 void clearBookmarks(ID userId);
 void ShowBookmarksBox(not_null<Window::SessionController*> controller);
+
+[[nodiscard]] std::vector<FavedStickerOrigin> getFavedStickerOrigins(ID userId);
+void syncFavedStickerOrigins(
+	ID userId,
+	const std::vector<FavedStickerOrigin> &origins);
 
 [[nodiscard]] QString CleanTrackingUrl(const QString &url);
 
