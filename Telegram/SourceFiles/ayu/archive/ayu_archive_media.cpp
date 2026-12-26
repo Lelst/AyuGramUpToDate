@@ -20,6 +20,7 @@
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
+#include "data/data_forum_topic.h"
 #include "data/data_media_types.h"
 #include "data/data_messages.h"
 #include "data/data_peer.h"
@@ -2126,7 +2127,10 @@ HistoryItem *buildArchivedHistoryItem(
 		from = history->session().user();
 		flags |= MessageFlag::HasFromId;
 	}
-	if (record.replyMessageId > 0 || record.topicId > 0) {
+	const auto isNonGeneralForumTopic = history->isForum()
+		&& (record.topicId > 0)
+		&& (MsgId(record.topicId) != Data::ForumTopic::kGeneralId);
+	if (record.replyMessageId > 0 || isNonGeneralForumTopic) {
 		flags |= MessageFlag::HasReplyInfo;
 	}
 	if (!postAuthor.isEmpty()) {
@@ -2139,7 +2143,8 @@ HistoryItem *buildArchivedHistoryItem(
 			history->peer->id,
 			MsgId(record.replyMessageId));
 	}
-	if (record.topicId > 0) {
+	if (isNonGeneralForumTopic
+		|| (record.replyMessageId > 0 && record.topicId > 0)) {
 		replyTo.topicRootId = MsgId(record.topicId);
 	}
 

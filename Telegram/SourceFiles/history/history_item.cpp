@@ -5437,7 +5437,8 @@ void HistoryItem::createComponents(CreateConfig &&config) {
 		|| config.reply.externalSenderId
 		|| !config.reply.externalSenderName.isEmpty()
 		|| config.reply.storyId
-		|| config.reply.richQuote) {
+		|| config.reply.richQuote
+		|| (config.reply.topicPost && config.reply.topMessageId)) {
 		mask |= HistoryMessageReply::Bit();
 	}
 	if (config.viaBotId) {
@@ -5805,7 +5806,10 @@ void HistoryItem::createComponentsHelper(HistoryItemCommonFields &&fields) {
 			: (topic
 				|| LookupReplyIsTopicPost(to)
 				|| (to && to->Has<HistoryServiceTopicInfo>())
-				|| (forum && forum->creating(config.reply.topMessageId)));
+				|| (forum && forum->creating(config.reply.topMessageId))
+				|| (forum
+					&& replyTo.topicRootId
+					&& (replyTo.topicRootId != Data::ForumTopic::kGeneralId)));
 		config.reply.topicPost = topicPost ? 1 : 0;
 		config.reply.richQuote = replyTo.messageId
 			? replyTo.richQuote
