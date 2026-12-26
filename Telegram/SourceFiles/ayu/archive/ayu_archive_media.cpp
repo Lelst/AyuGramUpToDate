@@ -60,6 +60,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <variant>
 
 namespace AyuArchiveMedia {
 namespace {
@@ -445,29 +446,89 @@ void FinalizeTempFile(
 	}
 	const auto absTarget = AyuArchive::absolutePath(relPath);
 	crl::async([=] {
-		auto savedSize = int64(0);
 		if (generation != AyuArchive::generation()) {
 			RemoveTempFile(tempPath);
 		} else {
-			const auto dir = QFileInfo(absTarget).absolutePath();
-			QDir().mkpath(dir);
-			QFile::remove(absTarget);
-			if (QFile::rename(tempPath, absTarget)) {
-				savedSize = QFileInfo(absTarget).size();
-				AyuArchive::updateMediaPaths(
-					recordId,
-					generation,
-					relPath,
-					savedSize,
-					QString());
-			} else {
+			const auto info = QFileInfo(tempPath);
+			if (!info.exists() || !info.isFile() || info.size() <= 0) {
 				RemoveTempFile(tempPath);
+			} else {
+				const auto dir = QFileInfo(absTarget).absolutePath();
+				QDir().mkpath(dir);
+				QFile::remove(absTarget);
+				if (QFile::rename(tempPath, absTarget)) {
+					const auto savedSize = QFileInfo(absTarget).size();
+					if (savedSize > 0) {
+						AyuArchive::updateMediaPaths(
+							recordId,
+							generation,
+							relPath,
+							savedSize,
+							QString());
+					} else {
+						QFile::remove(absTarget);
+					}
+				} else {
+					RemoveTempFile(tempPath);
+				}
 			}
 		}
 		crl::on_main([=] {
 			CleanupCapture(recordId, captureToken);
 		});
 	});
+}
+
+void FinalizeLoaderResult(
+		ID recordId,
+		uint64 generation,
+		uint64 captureToken,
+		const QString &tempPath,
+		const QString &relPath,
+		const QByteArray &inMemoryBytes,
+		bool validateImage) {
+	if (!IsCaptureStillValid(recordId, generation, captureToken)) {
+		RemoveTempFile(tempPath);
+		return;
+	}
+	const auto info = QFileInfo(tempPath);
+	if (info.exists() && info.isFile() && info.size() > 0) {
+		FinalizeTempFile(
+			recordId,
+			generation,
+			captureToken,
+			tempPath,
+			relPath);
+		return;
+	}
+	RemoveTempFile(tempPath);
+	if (!inMemoryBytes.isEmpty()) {
+		if (validateImage) {
+			const auto cleaned = StripPartialPrefix(inMemoryBytes);
+			if (IsValidImageBytes(cleaned)) {
+				SaveBytesAsync(
+					recordId,
+					generation,
+					relPath,
+					cleaned,
+					false,
+					true,
+					captureToken);
+				return;
+			}
+		} else {
+			SaveBytesAsync(
+				recordId,
+				generation,
+				relPath,
+				inMemoryBytes,
+				false,
+				true,
+				captureToken);
+			return;
+		}
+	}
+	CleanupCapture(recordId, captureToken);
 }
 
 void CapturePhoto(
@@ -587,6 +648,23 @@ void CapturePhoto(
 			CleanupCapture(recordId, captureToken);
 			return;
 		}
+		if (const auto inMemory = std::get_if<InMemoryLocation>(
+				&downloadLoc.data)) {
+			const auto cleaned = StripPartialPrefix(inMemory->bytes);
+			if (IsValidImageBytes(cleaned)) {
+				SaveBytesAsync(
+					recordId,
+					generation,
+					relPath,
+					cleaned,
+					false,
+					true,
+					captureToken);
+				return;
+			}
+			CleanupCapture(recordId, captureToken);
+			return;
+		}
 		const auto it = gActiveCaptures.find(recordId);
 		if (it == gActiveCaptures.end()) {
 			return;
@@ -617,13 +695,16 @@ void CapturePhoto(
 			if (rawLoader->cancelled()) {
 				return;
 			}
+			const auto inMemoryBytes = rawLoader->bytes();
 			crl::on_main(session, [=] {
-				FinalizeTempFile(
+				FinalizeLoaderResult(
 					recordId,
 					generation,
 					captureToken,
 					tempPath,
-					relPath);
+					relPath,
+					inMemoryBytes,
+					true);
 			});
 		}, it->second->lifetime);
 		rawLoader->start();
@@ -845,13 +926,16 @@ void CaptureDocument(
 			if (rawLoader->cancelled()) {
 				return;
 			}
+			const auto inMemoryBytes = rawLoader->bytes();
 			crl::on_main(session, [=] {
-				FinalizeTempFile(
+				FinalizeLoaderResult(
 					recordId,
 					generation,
 					captureToken,
 					tempPath,
-					relPath);
+					relPath,
+					inMemoryBytes,
+					false);
 			});
 		}, it->second->lifetime);
 		rawLoader->start();
@@ -908,13 +992,16 @@ void CaptureDocument(
 			if (rawLoader->cancelled()) {
 				return;
 			}
+			const auto inMemoryBytes = rawLoader->bytes();
 			crl::on_main(session, [=] {
-				FinalizeTempFile(
+				FinalizeLoaderResult(
 					recordId,
 					generation,
 					captureToken,
 					tempPath,
-					relPath);
+					relPath,
+					inMemoryBytes,
+					false);
 			});
 		}, it->second->lifetime);
 		rawLoader->start();
@@ -1270,6 +1357,23 @@ void captureFromCachedMeta(
 				CleanupCapture(recordId, captureToken);
 				return;
 			}
+			if (const auto inMemory = std::get_if<InMemoryLocation>(
+					&downloadLoc->data)) {
+				const auto cleaned = StripPartialPrefix(inMemory->bytes);
+				if (IsValidImageBytes(cleaned)) {
+					SaveBytesAsync(
+						recordId,
+						generation,
+						relPath,
+						cleaned,
+						false,
+						true,
+						captureToken);
+					return;
+				}
+				CleanupCapture(recordId, captureToken);
+				return;
+			}
 			const auto it = gActiveCaptures.find(recordId);
 			if (it == gActiveCaptures.end()) {
 				return;
@@ -1300,13 +1404,16 @@ void captureFromCachedMeta(
 				if (rawLoader->cancelled()) {
 					return;
 				}
+				const auto inMemoryBytes = rawLoader->bytes();
 				crl::on_main(session, [=] {
-					FinalizeTempFile(
+					FinalizeLoaderResult(
 						recordId,
 						generation,
 						captureToken,
 						tempPath,
-						relPath);
+						relPath,
+						inMemoryBytes,
+						true);
 				});
 			}, it->second->lifetime);
 			rawLoader->start();
@@ -1467,13 +1574,16 @@ void captureFromCachedMeta(
 			if (rawLoader->cancelled()) {
 				return;
 			}
+			const auto inMemoryBytes = rawLoader->bytes();
 			crl::on_main(session, [=] {
-				FinalizeTempFile(
+				FinalizeLoaderResult(
 					recordId,
 					generation,
 					captureToken,
 					tempPath,
-					relPath);
+					relPath,
+					inMemoryBytes,
+					false);
 			});
 		}, it->second->lifetime);
 		rawLoader->start();
@@ -1526,13 +1636,16 @@ void captureFromCachedMeta(
 						if (rawLoader->cancelled()) {
 							return;
 						}
+						const auto inMemoryBytes = rawLoader->bytes();
 						crl::on_main(session, [=] {
-							FinalizeTempFile(
+							FinalizeLoaderResult(
 								recordId,
 								generation,
 								captureToken,
 								tempPath,
-								relPath);
+								relPath,
+								inMemoryBytes,
+								false);
 						});
 					}, it->second->lifetime);
 					rawLoader->start();
