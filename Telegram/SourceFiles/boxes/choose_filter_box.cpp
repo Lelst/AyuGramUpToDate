@@ -268,6 +268,15 @@ void ChangeFilterById(
 	}
 }
 
+[[nodiscard]] int CustomFiltersCount(
+		const std::vector<Data::ChatFilter> &list) {
+	const auto hasAll = ranges::contains(
+		list,
+		FilterId(0),
+		&Data::ChatFilter::id);
+	return int(list.size()) - (hasAll ? 1 : 0);
+}
+
 void AddCreateFilterAction(
 		not_null<Window::SessionController*> controller,
 		not_null<Ui::PopupMenu*> menu,
@@ -278,7 +287,7 @@ void AddCreateFilterAction(
 	const auto limit = [session = &controller->session()] {
 		return Data::PremiumLimits(session).dialogFiltersCurrent();
 	};
-	if ((list.size() - 1) < limit()) {
+	if (CustomFiltersCount(list) < limit()) {
 		const auto create = [=] {
 			const auto strong = weak.get();
 			if (!strong) {
@@ -286,7 +295,7 @@ void AddCreateFilterAction(
 			}
 			const auto session = &strong->session();
 			const auto &list = session->data().chatsFilters().list();
-			if ((list.size() - 1) >= limit()) {
+			if (CustomFiltersCount(list) >= limit()) {
 				return;
 			}
 			const auto chooseNextId = [&] {
@@ -366,7 +375,13 @@ bool ChangeSelectedChats(
 		return false;
 	}
 	const auto limits = Data::PremiumLimits(session);
-	if (i - list.begin() > limits.dialogFiltersCurrent()) {
+	const auto hasAll = ranges::contains(
+		list,
+		FilterId(0),
+		&Data::ChatFilter::id);
+	const auto unlockedCount = limits.dialogFiltersCurrent()
+		+ (hasAll ? 1 : 0);
+	if (int(i - list.begin()) >= unlockedCount) {
 		controller->show(Box(FiltersLimitBox, session, std::nullopt));
 		return false;
 	}

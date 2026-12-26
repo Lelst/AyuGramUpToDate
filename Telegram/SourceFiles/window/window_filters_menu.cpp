@@ -393,15 +393,21 @@ void FiltersMenu::refresh() {
 	_reorder->finishReordering();
 
 	_reorder->clearPinnedIntervals();
-	const auto maxLimit = (reorderAll ? 1 : 0)
+	const auto &list = filters->list();
+	const auto hasAll = ranges::contains(
+		list,
+		FilterId(0),
+		&Data::ChatFilter::id);
+	const auto premiumFrom = (hasAll ? 1 : 0)
 		+ Data::PremiumLimits(&_session->session()).dialogFiltersCurrent();
-	const auto premiumFrom = (reorderAll ? 0 : 1) + maxLimit;
-	if (!reorderAll && !settings.hideAllChatsFolder()) {
+	if (!reorderAll && !list.empty() && !list.front().id()) {
 		_reorder->addPinnedInterval(0, 1);
 	}
-	_reorder->addPinnedInterval(
-		premiumFrom,
-		std::max(1, int(filters->list().size()) - maxLimit));
+	if (premiumFrom < int(list.size())) {
+		_reorder->addPinnedInterval(
+			premiumFrom,
+			int(list.size()) - premiumFrom);
+	}
 
 	// Remember which folder holds keyboard focus so the roving Tab-stop can be
 	// re-established on its replacement after the rebuild: the new buttons are
@@ -420,10 +426,10 @@ void FiltersMenu::refresh() {
 	using Mode = Ui::ChatsFiltersTabsMode;
 	const auto withIcons = (tabsMode() != Mode::TextOnly);
 	_titleIconsLifetime.destroy();
-	for (const auto &filter : filters->list()) {
-		const auto nextIsLocked = (now.size() >= premiumFrom);
+	for (const auto &filter : list) {
+		const auto nextIsLocked = (int(now.size()) >= premiumFrom);
 		if (nextIsLocked && (currentFilter == filter.id())) {
-			_session->setActiveChatsFilter(FilterId(0));
+			_session->setActiveChatsFilter(filters->defaultId());
 		}
 		const auto title = filter.title();
 		const auto titleIcon = (withIcons && filter.id())

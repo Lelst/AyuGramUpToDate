@@ -7165,7 +7165,13 @@ void InnerWidget::setupShortcuts() {
 						&Data::ChatFilter::id
 					) - begin(list));
 					const auto limits = Data::PremiumLimits(&session());
-					if (!id || position <= limits.dialogFiltersCurrent()) {
+					const auto hasAll = ranges::contains(
+						list,
+						FilterId(0),
+						&Data::ChatFilter::id);
+					const auto unlockedCount = limits.dialogFiltersCurrent()
+						+ (hasAll ? 1 : 0);
+					if (!id || position < unlockedCount) {
 						_controller->setActiveChatsFilter(id);
 					}
 					return true;

@@ -154,10 +154,12 @@ void ShowFiltersListMenu(
 		parent,
 		st::popupMenuWithIcons);
 
-	const auto reorderAll = session->user()->isPremium();
-	const auto maxLimit = (reorderAll ? 1 : 0)
+	const auto hasAll = ranges::contains(
+		list,
+		FilterId(0),
+		&Data::ChatFilter::id);
+	const auto premiumFrom = (hasAll ? 1 : 0)
 		+ Data::PremiumLimits(session).dialogFiltersCurrent();
-	const auto premiumFrom = (reorderAll ? 0 : 1) + maxLimit;
 
 	for (auto i = 0; i < list.size(); ++i) {
 		const auto title = list[i].title();
@@ -456,20 +458,25 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 				context,
 				paused);
 		slider->setSectionIcons(std::move(icons));
-		const auto maxLimit = (reorderAll ? 1 : 0)
+		const auto hasAll = ranges::contains(
+			list,
+			FilterId(0),
+			&Data::ChatFilter::id);
+		const auto premiumFrom = (hasAll ? 1 : 0)
 			+ Data::PremiumLimits(session).dialogFiltersCurrent();
-		const auto premiumFrom = (reorderAll ? 0 : 1) + maxLimit;
-		slider->setLockedFrom((premiumFrom >= list.size())
+		slider->setLockedFrom((premiumFrom >= int(list.size()))
 			? 0
 			: premiumFrom);
 		if (state->reorder) {
 			state->reorder->clearPinnedIntervals();
-			if (!reorderAll && !hideAll && !list.empty() && !list.front().id()) {
+			if (!reorderAll && !list.empty() && !list.front().id()) {
 				state->reorder->addPinnedInterval(0, 1);
 			}
-			state->reorder->addPinnedInterval(
-				premiumFrom,
-				std::max(1, int(list.size()) - maxLimit));
+			if (premiumFrom < int(list.size())) {
+				state->reorder->addPinnedInterval(
+					premiumFrom,
+					int(list.size()) - premiumFrom);
+			}
 		}
 		const auto orderChanged = [=](
 				const std::vector<Data::ChatFilter> &list) {
