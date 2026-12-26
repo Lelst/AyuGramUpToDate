@@ -8,6 +8,8 @@
 
 #include "ayu/data/entities.h"
 
+#include <optional>
+
 class History;
 
 namespace HistoryView {
@@ -24,7 +26,7 @@ void GenerateItems(
 	not_null<History*> history,
 	const AyuMessageBase &message,
 	Fn<void(OwnedItem item, TimeId sentDate, MsgId)> callback,
-	const QString &compareNewerText = QString());
+	const std::optional<QString> &compareNewerText = std::nullopt);
 
 // Smart pointer wrapper for HistoryItem* that destroys the owned item.
 class OwnedItem {

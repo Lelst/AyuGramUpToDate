@@ -417,7 +417,7 @@ private:
 	Ui::Text::String _emptyText;
 	QString _searchQuery;
 	ChatMode _chatMode = ChatMode::Deleted;
-	QString _oldestEditedText;
+	std::optional<QString> _oldestEditedText;
 
 	MouseAction _mouseAction = MouseAction::None;
 	TextSelectType _mouseSelectType = TextSelectType::Letters;

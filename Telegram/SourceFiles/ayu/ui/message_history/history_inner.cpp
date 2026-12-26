@@ -729,7 +729,7 @@ void InnerWidget::saveState(not_null<SectionMemento*> memento) {
 		_messageIds.clear();
 		_itemIds.clear();
 		_itemsByData.clear();
-		_oldestEditedText.clear();
+		_oldestEditedText.reset();
 		_upLoaded = false;
 		_downLoaded = true;
 		return;
@@ -745,8 +745,8 @@ void InnerWidget::saveState(not_null<SectionMemento*> memento) {
 		_upLoaded,
 		_downLoaded);
 	memento->setSearchQuery(base::take(_searchQuery));
+	memento->setOldestEditedText(base::take(_oldestEditedText));
 	_itemsByData.clear();
-	_oldestEditedText.clear();
 	_upLoaded = _downLoaded = true; // Don't load or handle anything anymore.
 }
 
@@ -760,8 +760,8 @@ void InnerWidget::restoreState(not_null<SectionMemento*> memento) {
 		return;
 	}
 
-	if (const auto saved = memento->savedDiffMode();
-		saved && (*saved != AyuSettings::getInstance().showEditHistoryDiff())) {
+	if (const auto saved = memento->savedDiffMode()
+		; saved && (*saved != AyuSettings::getInstance().showEditHistoryDiff())) {
 		_searchQuery = memento->takeSearchQuery();
 		reload();
 		return;
@@ -779,6 +779,7 @@ void InnerWidget::restoreState(not_null<SectionMemento*> memento) {
 	_upLoaded = memento->upLoaded();
 	_downLoaded = memento->downLoaded();
 	_searchQuery = memento->takeSearchQuery();
+	_oldestEditedText = memento->takeOldestEditedText();
 	updateMinMaxIds();
 	updateSize();
 }
@@ -793,7 +794,7 @@ void InnerWidget::reload() {
 	_loadingDown = false;
 	_upLoaded = false;
 	_downLoaded = true;
-	_oldestEditedText.clear();
+	_oldestEditedText.reset();
 	clearSelected();
 	clearViewPointers();
 	_items.clear();
@@ -964,15 +965,19 @@ void InnerWidget::addMessages(
 			addToItems.push_back(std::move(item));
 			++count;
 		};
-		const auto compareNewerText = (_itemId && showDiff)
-			? ((idx == 0)
-				? ((up && !_oldestEditedText.isEmpty())
-					? _oldestEditedText
-					: (editedItem()
-						? editedItem()->originalText().text
-						: QString()))
-				: QString::fromStdString(messages[idx - 1].text))
-			: QString();
+		auto compareNewerText = std::optional<QString>();
+		if (_itemId && showDiff) {
+			if (idx == 0) {
+				if (up && _oldestEditedText.has_value()) {
+					compareNewerText = *_oldestEditedText;
+				} else if (const auto edited = editedItem()) {
+					compareNewerText = edited->originalText().text;
+				}
+			} else {
+				compareNewerText = QString::fromStdString(
+					messages[idx - 1].text);
+			}
+		}
 		GenerateItems(
 			this,
 			_history,
@@ -1043,7 +1048,7 @@ void InnerWidget::addChatEditedMessages(
 			addToItems.push_back(std::move(item));
 			++count;
 		};
-		auto compareNewerText = QString();
+		auto compareNewerText = std::optional<QString>();
 		if (showDiff) {
 			if (!record.nextEditText.isEmpty()) {
 				compareNewerText = record.nextEditText;
@@ -1051,7 +1056,7 @@ void InnerWidget::addChatEditedMessages(
 					_peer->id,
 					MsgId(message.messageId))) {
 				compareNewerText = live->originalText().text;
-			} else {
+			} else if (!record.deletedFallbackText.isEmpty()) {
 				compareNewerText = record.deletedFallbackText;
 			}
 		}

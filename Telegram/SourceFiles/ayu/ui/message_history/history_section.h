@@ -201,6 +201,14 @@ public:
 		return _savedDiffMode;
 	}
 
+	void setOldestEditedText(std::optional<QString> text) {
+		_oldestEditedText = std::move(text);
+	}
+
+	[[nodiscard]] std::optional<QString> takeOldestEditedText() {
+		return base::take(_oldestEditedText);
+	}
+
 private:
 	not_null<PeerData*> _peer;
 	FullMsgId _itemId;
@@ -215,6 +223,7 @@ private:
 	QString _searchQuery;
 	ChatMode _chatMode = ChatMode::Deleted;
 	std::optional<bool> _savedDiffMode;
+	std::optional<QString> _oldestEditedText;
 
 };
 
