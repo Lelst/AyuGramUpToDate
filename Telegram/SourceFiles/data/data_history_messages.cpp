@@ -326,9 +326,12 @@ void ReconcileHistoryHeldMessages(
 	auto missing = QVector<MTPint>();
 	for (const auto list : { &held.ids, &held.excluded }) {
 		for (const auto id : *list) {
-			if (HistoryReceivedOmits(received, id)
-				&& owner.message(peerId, id)) {
-				missing.push_back(MTP_int(id));
+			if (HistoryReceivedOmits(received, id)) {
+				if (const auto item = owner.message(peerId, id)) {
+					if (!item->isDeleted()) {
+						missing.push_back(MTP_int(id));
+					}
+				}
 			}
 		}
 	}

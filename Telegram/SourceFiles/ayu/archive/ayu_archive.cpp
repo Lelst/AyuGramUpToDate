@@ -189,7 +189,7 @@ void RefreshDialogHasDeletedLocked(sqlite3 *db, ID userId, ID dialogId) {
 	Statement check(
 		db,
 		"SELECT 1 FROM archived_messages "
-		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) LIMIT 1;");
+		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind = 0 LIMIT 1;");
 	if (check.valid()) {
 		sqlite3_bind_int64(check.get(), 1, userId);
 		sqlite3_bind_int64(check.get(), 2, dialogId);
@@ -1254,11 +1254,17 @@ bool isPeerArchiveAllowed(not_null<PeerData*> peer) {
 }
 
 void archiveDeletedMessage(not_null<HistoryItem*> item) {
-	if (!isMessageSavable(item)
+	if (!IsServerMsgId(item->id)
+		|| !item->isRegular()
+		|| !isMessageSavable(item)
 		|| !isPeerArchiveAllowed(item->history()->peer)) {
 		return;
 	}
-	const auto meta = ExtractMediaMeta(item);
+	auto meta = ExtractMediaMeta(item);
+	const auto isViewOnceMedia = (meta.ttlSeconds > 0 || meta.isViewOnce);
+	if (isViewOnceMedia && !AyuSettings::getInstance().archiveViewOnceMedia()) {
+		meta = MediaMeta();
+	}
 	const auto text = item->originalText().text;
 	if (text.isEmpty() && meta.kind == MediaKind::None) {
 		return;
@@ -1272,7 +1278,7 @@ void archiveDeletedMessage(not_null<HistoryItem*> item) {
 	auto recordId = ID(0);
 	auto needCapture = false;
 	auto gen = uint64(0);
-	auto forceCloud = (meta.ttlSeconds > 0 || meta.isViewOnce);
+	const auto forceCloud = (meta.ttlSeconds > 0 || meta.isViewOnce);
 
 	{
 		std::lock_guard lock(gArchiveMutex);
@@ -1285,43 +1291,59 @@ void archiveDeletedMessage(not_null<HistoryItem*> item) {
 
 		Statement find(
 			db,
-			"SELECT id, media_path FROM archived_messages "
+			"SELECT id, kind, media_path FROM archived_messages "
 			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
-			"AND kind IN (0, 1) ORDER BY (media_path != '') DESC, (thumb_path != '') DESC, kind DESC LIMIT 1;");
+			"AND kind IN (0, 1) ORDER BY (kind = 0) DESC, (media_path != '') DESC, (thumb_path != '') DESC LIMIT 1;");
 		if (find.valid()) {
 			sqlite3_bind_int64(find.get(), 1, userId);
 			sqlite3_bind_int64(find.get(), 2, dialogId);
 			sqlite3_bind_int(find.get(), 3, msgId);
 			if (sqlite3_step(find.get()) == SQLITE_ROW) {
 				recordId = sqlite3_column_int64(find.get(), 0);
-				const auto existingPath = ReadText(find.get(), 1);
+				const auto existingKind = sqlite3_column_int(find.get(), 1);
+				const auto existingPath = ReadText(find.get(), 2);
 				needCapture = existingPath.empty() && (meta.kind != MediaKind::None);
 
 				const auto serializedText = AyuMapper::serializeTextWithEntities(item);
-				Statement upd(
-					db,
-					"UPDATE archived_messages SET "
-					"entity_create_date = ?1, text = ?2, text_entities = ?3, "
-					"flags = ?4 WHERE id = ?5;");
-				if (upd.valid()) {
-					sqlite3_bind_int(upd.get(), 1, base::unixtime::now());
-					BindText(upd.get(), 2, serializedText.first);
-					BindBlob(upd.get(), 3, serializedText.second);
-					sqlite3_bind_int(
-						upd.get(),
-						4,
-						AyuMapper::mapItemFlagsToMTPFlags(item));
-					sqlite3_bind_int64(upd.get(), 5, recordId);
-					sqlite3_step(upd.get());
+				if (existingKind == int(EntryKind::ViewOnce)) {
+					Statement upd(
+						db,
+						"UPDATE archived_messages SET "
+						"kind = 0, entity_create_date = ?1, text = ?2, "
+						"text_entities = ?3, flags = ?4 WHERE id = ?5;");
+					if (upd.valid()) {
+						sqlite3_bind_int(upd.get(), 1, base::unixtime::now());
+						BindText(upd.get(), 2, serializedText.first);
+						BindBlob(upd.get(), 3, serializedText.second);
+						sqlite3_bind_int(
+							upd.get(),
+							4,
+							AyuMapper::mapItemFlagsToMTPFlags(item));
+						sqlite3_bind_int64(upd.get(), 5, recordId);
+						sqlite3_step(upd.get());
+					}
+				} else {
+					Statement upd(
+						db,
+						"UPDATE archived_messages SET "
+						"text = ?1, text_entities = ?2, flags = ?3 "
+						"WHERE id = ?4;");
+					if (upd.valid()) {
+						BindText(upd.get(), 1, serializedText.first);
+						BindBlob(upd.get(), 2, serializedText.second);
+						sqlite3_bind_int(
+							upd.get(),
+							3,
+							AyuMapper::mapItemFlagsToMTPFlags(item));
+						sqlite3_bind_int64(upd.get(), 4, recordId);
+						sqlite3_step(upd.get());
+					}
 				}
 			}
 		}
 
 		if (!recordId) {
-			const auto kind = (meta.ttlSeconds > 0 || meta.isViewOnce)
-				? EntryKind::ViewOnce
-				: EntryKind::Deleted;
-			recordId = InsertRowLocked(db, kind, item, meta);
+			recordId = InsertRowLocked(db, EntryKind::Deleted, item, meta);
 			needCapture = (recordId > 0) && (meta.kind != MediaKind::None);
 		}
 		if (recordId > 0) {
@@ -1354,7 +1376,9 @@ void archiveDeletedMessage(not_null<HistoryItem*> item) {
 }
 
 void archiveTtlMedia(not_null<HistoryItem*> item) {
-	if (!isMessageSavable(item)
+	if (!IsServerMsgId(item->id)
+		|| !item->isRegular()
+		|| !isMessageSavable(item)
 		|| !AyuSettings::getInstance().archiveViewOnceMedia()
 		|| !isPeerArchiveAllowed(item->history()->peer)) {
 		return;
@@ -1394,7 +1418,7 @@ void archiveTtlMedia(not_null<HistoryItem*> item) {
 			db,
 			"SELECT id, media_path FROM archived_messages "
 			"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
-			"AND kind = 1 LIMIT 1;");
+			"AND kind IN (0, 1) ORDER BY (kind = 0) DESC, (media_path != '') DESC LIMIT 1;");
 		if (find.valid()) {
 			sqlite3_bind_int64(find.get(), 1, userId);
 			sqlite3_bind_int64(find.get(), 2, dialogId);
@@ -1411,9 +1435,6 @@ void archiveTtlMedia(not_null<HistoryItem*> item) {
 			recordId = InsertRowLocked(db, EntryKind::ViewOnce, item, meta);
 			inserted = (recordId > 0);
 			needCapture = inserted;
-			if (inserted) {
-				MarkDialogHasDeleted(userId, dialogId);
-			}
 		}
 	}
 
@@ -1426,10 +1447,16 @@ void archiveTtlMedia(not_null<HistoryItem*> item) {
 }
 
 void archiveEditedMessage(not_null<HistoryItem*> item) {
-	if (!isPeerArchiveAllowed(item->history()->peer)) {
+	if (!IsServerMsgId(item->id)
+		|| !item->isRegular()
+		|| !isPeerArchiveAllowed(item->history()->peer)) {
 		return;
 	}
-	const auto meta = ExtractMediaMeta(item);
+	auto meta = ExtractMediaMeta(item);
+	if ((meta.ttlSeconds > 0 || meta.isViewOnce)
+		&& !AyuSettings::getInstance().archiveViewOnceMedia()) {
+		meta = MediaMeta();
+	}
 	const auto text = item->originalText().text;
 	if (text.isEmpty() && meta.kind == MediaKind::None) {
 		return;
@@ -1467,7 +1494,11 @@ void cacheMessageSnapshot(not_null<HistoryItem*> item) {
 		|| !isPeerArchiveAllowed(item->history()->peer)) {
 		return;
 	}
-	const auto meta = ExtractMediaMeta(item);
+	auto meta = ExtractMediaMeta(item);
+	if ((meta.ttlSeconds > 0 || meta.isViewOnce)
+		&& !AyuSettings::getInstance().archiveViewOnceMedia()) {
+		meta = MediaMeta();
+	}
 	const auto text = item->originalText().text;
 	if (text.isEmpty() && meta.kind == MediaKind::None) {
 		return;
@@ -1640,9 +1671,13 @@ void PromoteCachedStmtLocked(
 
 	Statement exists(
 		db,
-		"SELECT 1 FROM archived_messages "
+		"SELECT id, kind, media_path FROM archived_messages "
 		"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3 "
-		"AND kind IN (0, 1) LIMIT 1;");
+		"AND kind IN (0, 1) ORDER BY (kind = 0) DESC, (media_path != '') DESC LIMIT 1;");
+	Statement upgrade(
+		db,
+		"UPDATE archived_messages SET kind = 0, entity_create_date = ?1 "
+		"WHERE id = ?2;");
 	Statement ins(
 		db,
 		"INSERT INTO archived_messages ("
@@ -1659,11 +1694,12 @@ void PromoteCachedStmtLocked(
 		db,
 		"DELETE FROM cached_messages "
 		"WHERE user_id = ?1 AND dialog_id = ?2 AND message_id = ?3;");
-	if (!exists.valid() || !ins.valid() || !del.valid()) {
+	if (!exists.valid() || !upgrade.valid() || !ins.valid() || !del.valid()) {
 		return;
 	}
 
 	const auto now = base::unixtime::now();
+	const auto allowViewOnce = AyuSettings::getInstance().archiveViewOnceMedia();
 	for (const auto &r : rows) {
 		auto effectivePeerType = r.peerType;
 		if (effectivePeerType == 2 && r.dialogId < 0) {
@@ -1683,12 +1719,50 @@ void PromoteCachedStmtLocked(
 			sqlite3_step(del.get());
 			continue;
 		}
+		const auto isViewOnceMedia = (r.ttlSeconds > 0 || r.isViewOnce != 0);
+		const auto stripMedia = isViewOnceMedia && !allowViewOnce;
+
 		sqlite3_reset(exists.get());
 		sqlite3_clear_bindings(exists.get());
 		sqlite3_bind_int64(exists.get(), 1, r.userId);
 		sqlite3_bind_int64(exists.get(), 2, r.dialogId);
 		sqlite3_bind_int(exists.get(), 3, r.messageId);
 		if (sqlite3_step(exists.get()) == SQLITE_ROW) {
+			const auto existingId = sqlite3_column_int64(exists.get(), 0);
+			const auto existingKind = sqlite3_column_int(exists.get(), 1);
+			const auto existingPath = ReadText(exists.get(), 2);
+			if (existingKind == int(EntryKind::ViewOnce)) {
+				sqlite3_reset(upgrade.get());
+				sqlite3_clear_bindings(upgrade.get());
+				sqlite3_bind_int(upgrade.get(), 1, now);
+				sqlite3_bind_int64(upgrade.get(), 2, existingId);
+				if (sqlite3_step(upgrade.get()) != SQLITE_DONE) {
+					continue;
+				}
+				++promotedCount;
+				MarkDialogHasDeleted(r.userId, r.dialogId);
+				if (existingPath.empty()
+					&& !stripMedia
+					&& r.mediaKind != int(MediaKind::None)
+					&& !r.mediaCacheJson.empty()) {
+					toCapture.push_back({
+						.recordId = existingId,
+						.generation = gen,
+						.dialogId = r.dialogId,
+						.meta = DeserializeMetaJson(r.mediaMetaJson),
+						.mediaCacheJson = r.mediaCacheJson,
+					});
+				}
+			}
+			sqlite3_reset(del.get());
+			sqlite3_clear_bindings(del.get());
+			sqlite3_bind_int64(del.get(), 1, r.userId);
+			sqlite3_bind_int64(del.get(), 2, r.dialogId);
+			sqlite3_bind_int(del.get(), 3, r.messageId);
+			sqlite3_step(del.get());
+			continue;
+		}
+		if (stripMedia && r.text.empty()) {
 			sqlite3_reset(del.get());
 			sqlite3_clear_bindings(del.get());
 			sqlite3_bind_int64(del.get(), 1, r.userId);
@@ -1698,12 +1772,9 @@ void PromoteCachedStmtLocked(
 			continue;
 		}
 
-		const auto kind = (r.ttlSeconds > 0 || r.isViewOnce != 0)
-			? int(EntryKind::ViewOnce)
-			: int(EntryKind::Deleted);
 		sqlite3_reset(ins.get());
 		sqlite3_clear_bindings(ins.get());
-		sqlite3_bind_int(ins.get(), 1, kind);
+		sqlite3_bind_int(ins.get(), 1, int(EntryKind::Deleted));
 		sqlite3_bind_int64(ins.get(), 2, r.userId);
 		sqlite3_bind_int64(ins.get(), 3, r.dialogId);
 		sqlite3_bind_int64(ins.get(), 4, r.groupedId);
@@ -1719,22 +1790,26 @@ void PromoteCachedStmtLocked(
 		sqlite3_bind_int(ins.get(), 14, now);
 		BindText(ins.get(), 15, r.text);
 		BindBlob(ins.get(), 16, r.textEntities);
-		sqlite3_bind_int(ins.get(), 17, r.mediaKind);
-		BindQString(ins.get(), 18, r.mimeType);
-		BindQString(ins.get(), 19, r.fileName);
-		sqlite3_bind_int(ins.get(), 20, r.mediaWidth);
-		sqlite3_bind_int(ins.get(), 21, r.mediaHeight);
-		sqlite3_bind_int64(ins.get(), 22, r.mediaDuration);
-		sqlite3_bind_int64(ins.get(), 23, r.mediaSize);
-		sqlite3_bind_int(ins.get(), 24, r.ttlSeconds);
-		sqlite3_bind_int(ins.get(), 25, r.isViewOnce);
-		BindText(ins.get(), 26, r.mediaMetaJson);
+		sqlite3_bind_int(
+			ins.get(),
+			17,
+			stripMedia ? int(MediaKind::None) : r.mediaKind);
+		BindQString(ins.get(), 18, stripMedia ? QString() : r.mimeType);
+		BindQString(ins.get(), 19, stripMedia ? QString() : r.fileName);
+		sqlite3_bind_int(ins.get(), 20, stripMedia ? 0 : r.mediaWidth);
+		sqlite3_bind_int(ins.get(), 21, stripMedia ? 0 : r.mediaHeight);
+		sqlite3_bind_int64(ins.get(), 22, stripMedia ? int64(0) : r.mediaDuration);
+		sqlite3_bind_int64(ins.get(), 23, stripMedia ? int64(0) : r.mediaSize);
+		sqlite3_bind_int(ins.get(), 24, stripMedia ? 0 : r.ttlSeconds);
+		sqlite3_bind_int(ins.get(), 25, stripMedia ? 0 : r.isViewOnce);
+		BindText(ins.get(), 26, stripMedia ? std::string() : r.mediaMetaJson);
 		sqlite3_bind_int64(ins.get(), 27, r.sublistPeerId);
 		if (sqlite3_step(ins.get()) == SQLITE_DONE) {
 			const auto recordId = sqlite3_last_insert_rowid(db);
 			++promotedCount;
 			MarkDialogHasDeleted(r.userId, r.dialogId);
 			if (recordId > 0
+				&& !stripMedia
 				&& r.mediaKind != int(MediaKind::None)
 				&& !r.mediaCacheJson.empty()) {
 				toCapture.push_back({
@@ -1745,14 +1820,13 @@ void PromoteCachedStmtLocked(
 					.mediaCacheJson = r.mediaCacheJson,
 				});
 			}
+			sqlite3_reset(del.get());
+			sqlite3_clear_bindings(del.get());
+			sqlite3_bind_int64(del.get(), 1, r.userId);
+			sqlite3_bind_int64(del.get(), 2, r.dialogId);
+			sqlite3_bind_int(del.get(), 3, r.messageId);
+			sqlite3_step(del.get());
 		}
-
-		sqlite3_reset(del.get());
-		sqlite3_clear_bindings(del.get());
-		sqlite3_bind_int64(del.get(), 1, r.userId);
-		sqlite3_bind_int64(del.get(), 2, r.dialogId);
-		sqlite3_bind_int(del.get(), 3, r.messageId);
-		sqlite3_step(del.get());
 	}
 }
 
@@ -2271,11 +2345,11 @@ std::vector<AyuMessageBase> getDeletedMessagesInRange(
 		"topic_id, message_id, date, flags, edit_date, views, post_author, "
 		"entity_create_date, text, text_entities, media_kind, media_path, "
 		"thumb_path, mime_type, media_meta FROM archived_messages "
-		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
+		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind = 0 "
 		"AND (topic_id = ?5 OR ?5 = 0) "
 		"AND (?6 = 0 OR sublist_peer_id = ?6 OR (sublist_peer_id = 0 AND ?6 = ?1)) "
 		"AND message_id >= ?3 AND (message_id <= ?4 OR ?4 = 0) "
-		"ORDER BY message_id ASC, (media_path != '') DESC, (thumb_path != '') DESC, kind DESC;");
+		"ORDER BY message_id ASC, (media_path != '') DESC, (thumb_path != '') DESC;");
 	if (!stmt.valid()) {
 		return {};
 	}
@@ -2306,7 +2380,7 @@ int countDeletedMessages(
 	Statement stmt(
 		db,
 		"SELECT COUNT(DISTINCT message_id) FROM archived_messages "
-		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
+		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind = 0 "
 		"AND (topic_id = ?3 OR ?3 = 0) "
 		"AND (?4 = 0 OR sublist_peer_id = ?4 OR (sublist_peer_id = 0 AND ?4 = ?1));");
 	if (!stmt.valid()) {
@@ -2562,7 +2636,7 @@ bool mayHaveDeletedMessages(ID userId, ID dialogId) {
 		Statement stmt(
 			db,
 			"SELECT DISTINCT user_id, dialog_id FROM archived_messages "
-			"WHERE kind IN (0, 1);");
+			"WHERE kind = 0;");
 		if (stmt.valid()) {
 			while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
 				loaded.emplace(
@@ -2586,7 +2660,7 @@ bool hasDeletedMessages(ID userId, ID dialogId, ID topicId) {
 	Statement stmt(
 		db,
 		"SELECT 1 FROM archived_messages "
-		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind IN (0, 1) "
+		"WHERE user_id = ?1 AND dialog_id = ?2 AND kind = 0 "
 		"AND (topic_id = ?3 OR ?3 = 0) LIMIT 1;");
 	if (!stmt.valid()) {
 		return false;
@@ -2633,7 +2707,7 @@ std::vector<PeerSummary> getPeerSummaries(ID userId) {
 			"COALESCE(p.title, ''), "
 			"COALESCE(p.username, ''), "
 			"SUM(CASE WHEN m.kind = 0 THEN 1 ELSE 0 END), "
-			"SUM(CASE WHEN m.kind = 1 THEN 1 ELSE 0 END), "
+			"SUM(CASE WHEN m.kind IN (0, 1) AND (m.is_view_once != 0 OR m.ttl_seconds > 0) THEN 1 ELSE 0 END), "
 			"SUM(CASE WHEN m.kind = 2 THEN 1 ELSE 0 END), "
 			"SUM(CASE WHEN m.media_path != '' OR m.thumb_path != '' THEN 1 ELSE 0 END), "
 			"MAX(m.entity_create_date) "

@@ -630,13 +630,21 @@ not_null<HistoryItem*> History::createItem(
 		bool newMessage) {
 	owner().fillMessagePeers(peer->id, message);
 	if (const auto result = owner().message(peer, id)) {
-		if (detachExistingItem) {
-			result->removeMainView(Data::ViewRemovalReason::Detached);
+		if (result->isDeleted()
+			&& IsServerMsgId(id)
+			&& message.type() != mtpc_messageEmpty
+			&& !(localFlags & (MessageFlag::FakeHistoryItem
+				| MessageFlag::AdminLogEntry))) {
+			result->destroy();
+		} else {
+			if (detachExistingItem) {
+				result->removeMainView(Data::ViewRemovalReason::Detached);
+			}
+			if (result->needsUpdateForVideoQualities(message)) {
+				owner().updateEditedMessage(message);
+			}
+			return result;
 		}
-		if (result->needsUpdateForVideoQualities(message)) {
-			owner().updateEditedMessage(message);
-		}
-		return result;
 	}
 	const auto result = message.match([&](const auto &data) {
 		return makeMessage(id, data, localFlags);
