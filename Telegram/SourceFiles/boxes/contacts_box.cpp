@@ -18,12 +18,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/boxes/confirm_box.h"
 #include "ui/effects/round_checkbox.h"
 #include "ui/emoji_config.h"
+#include "ui/unread_badge.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_separate_id.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_boxes.h"
+#include "styles/style_dialogs.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_widgets.h"
@@ -125,7 +127,7 @@ int SelectableContactRow::paintNameIconGetWidth(
 		int availableWidth,
 		int outerWidth,
 		bool selected) {
-	if (!showMutualIndicator()) {
+	const auto paintBadge = [&](int width) {
 		return PeerListRow::paintNameIconGetWidth(
 			p,
 			std::move(repaint),
@@ -133,52 +135,45 @@ int SelectableContactRow::paintNameIconGetWidth(
 			nameLeft,
 			nameTop,
 			nameWidth,
-			availableWidth,
+			width,
 			outerWidth,
 			selected);
-	}
-	const auto emoji = Ui::Emoji::Find(u"\U0001F91D"_q);
+	};
+	const auto emoji = showMutualIndicator()
+		? Ui::Emoji::Find(u"\U0001F91D"_q)
+		: nullptr;
 	if (!emoji) {
-		return PeerListRow::paintNameIconGetWidth(
-			p,
-			std::move(repaint),
-			now,
-			nameLeft,
-			nameTop,
-			nameWidth,
-			availableWidth,
-			outerWidth,
-			selected);
+		return paintBadge(availableWidth);
 	}
 	const auto esize = Ui::Emoji::GetSizeNormal();
 	const auto logicalSize = esize / style::DevicePixelRatio();
 	const auto skip = st::ayuContactsMutualIndicatorSkip;
 	const auto emojiReserved = skip + logicalSize;
-	if (availableWidth < emojiReserved) {
-		return PeerListRow::paintNameIconGetWidth(
-			p,
-			std::move(repaint),
-			now,
-			nameLeft,
-			nameTop,
-			nameWidth,
-			availableWidth,
-			outerWidth,
-			selected);
+	const auto minBadgeWidth = [&] {
+		if (const auto type = Ui::WarningBadgeType(peer(), false)) {
+			return st::dialogsScamSkip + Ui::TextBadgeSize(*type).width();
+		} else if (peer()->isMonoforum()) {
+			return st::dialogsScamSkip
+				+ Ui::TextBadgeSize(Ui::TextBadgeType::Direct).width();
+		} else if (peer()->isVerified()) {
+			return st::dialogsVerifiedIcon.width();
+		} else if (peer()->isPremium()
+			&& peer()->session().premiumBadgesShown()
+			&& !AyuSettings::getInstance().hidePremiumStatuses()) {
+			return st::dialogsPremiumIcon.icon.width();
+		}
+		return 0;
+	}();
+	if (availableWidth < emojiReserved + minBadgeWidth) {
+		return paintBadge(availableWidth);
 	}
-	const auto badgeWidth = PeerListRow::paintNameIconGetWidth(
-		p,
-		std::move(repaint),
-		now,
-		nameLeft,
-		nameTop,
-		nameWidth,
-		std::max(0, availableWidth - emojiReserved),
-		outerWidth,
-		selected);
+	const auto badgeWidth = paintBadge(availableWidth - emojiReserved);
+	if (badgeWidth + emojiReserved > availableWidth) {
+		return badgeWidth;
+	}
 	const auto finalNameWidth = std::min(
 		nameWidth,
-		std::max(0, availableWidth - emojiReserved - badgeWidth));
+		availableWidth - emojiReserved - badgeWidth);
 	const auto left = nameLeft + finalNameWidth + badgeWidth + skip;
 	const auto x = style::RightToLeft()
 		? (outerWidth - left - logicalSize)
