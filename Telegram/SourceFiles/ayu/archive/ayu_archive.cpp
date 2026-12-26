@@ -707,19 +707,19 @@ void RestorePendingSnapshots(std::vector<CachedSnapshot> &&batch) {
 	gPendingSnapshots = std::move(batch);
 }
 
-void FlushPendingSnapshotsLocked(sqlite3 *db) {
+bool FlushPendingSnapshotsLocked(sqlite3 *db) {
 	if (!db || !HasPendingSnapshots()) {
-		return;
+		return false;
 	}
 	auto tx = Transaction(db);
 	if (!tx.active()) {
-		return;
+		return false;
 	}
 	auto batch = std::vector<CachedSnapshot>();
 	{
 		std::lock_guard lock(gPendingMutex);
 		if (gPendingSnapshots.empty()) {
-			return;
+			return false;
 		}
 		batch = std::move(gPendingSnapshots);
 		gPendingSnapshots.clear();
@@ -773,7 +773,7 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 		"sublist_peer_id = excluded.sublist_peer_id;");
 	if (!upsertCache.valid()) {
 		RestorePendingSnapshots(std::move(batch));
-		return;
+		return false;
 	}
 
 	struct PeerUpsert {
@@ -823,7 +823,7 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 			sqlite3_bind_int64(upsertPeer.get(), 6, now);
 			if (sqlite3_step(upsertPeer.get()) != SQLITE_DONE) {
 				RestorePendingSnapshots(std::move(batch));
-				return;
+				return false;
 			}
 		}
 	}
@@ -862,7 +862,7 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 		sqlite3_bind_int64(upsertCache.get(), 28, s.sublistPeerId);
 		if (sqlite3_step(upsertCache.get()) != SQLITE_DONE) {
 			RestorePendingSnapshots(std::move(batch));
-			return;
+			return false;
 		}
 		touchedDialogs.emplace(s.userId, s.dialogId);
 	}
@@ -889,7 +889,9 @@ void FlushPendingSnapshotsLocked(sqlite3 *db) {
 
 	if (!tx.commit()) {
 		RestorePendingSnapshots(std::move(batch));
+		return false;
 	}
+	return true;
 }
 
 [[nodiscard]] std::string SerializeMetaJson(const MediaMeta &meta) {
@@ -1855,12 +1857,10 @@ void cacheMessageSnapshot(not_null<HistoryItem*> item) {
 		flushNow = (gPendingSnapshots.size() >= kSnapshotFlushBatch);
 	}
 
-	if (flushNow) {
-		if (!gFlushQueued.exchange(true)) {
-			crl::async([] {
-				flushCachedSnapshots();
-			});
-		}
+	if (flushNow && !gFlushQueued.exchange(true)) {
+		crl::async([] {
+			flushCachedSnapshots();
+		});
 		return;
 	}
 	if (!gSnapshotFlushScheduled.exchange(true)) {
@@ -1876,8 +1876,17 @@ void cacheMessageSnapshot(not_null<HistoryItem*> item) {
 }
 
 void flushCachedSnapshots() {
-	const auto clearQueued = gsl::finally([] {
+	auto lastPassSucceeded = false;
+	const auto clearQueued = gsl::finally([&] {
 		gFlushQueued.store(false);
+		if (lastPassSucceeded
+			&& !gShuttingDown.load()
+			&& HasPendingSnapshots()
+			&& !gFlushQueued.exchange(true)) {
+			crl::async([] {
+				flushCachedSnapshots();
+			});
+		}
 	});
 	if (gShuttingDown.load() || !HasPendingSnapshots()) {
 		return;
@@ -1900,13 +1909,12 @@ void flushCachedSnapshots() {
 	}
 	constexpr auto kMaxFlushPasses = 10;
 	for (auto pass = 0; pass < kMaxFlushPasses; ++pass) {
-		const auto beforeCount = PendingSnapshotCount();
-		if (beforeCount == 0 || gShuttingDown.load()) {
+		if (gShuttingDown.load() || !HasPendingSnapshots()) {
 			break;
 		}
-		FlushPendingSnapshotsLocked(db);
-		const auto afterCount = PendingSnapshotCount();
-		if (afterCount < kSnapshotFlushBatch || afterCount >= beforeCount) {
+		lastPassSucceeded = FlushPendingSnapshotsLocked(db);
+		if (!lastPassSucceeded
+			|| PendingSnapshotCount() < kSnapshotFlushBatch) {
 			break;
 		}
 	}
@@ -3575,17 +3583,16 @@ void clearDialogArchive(ID userId, ID dialogId) {
 				sqlite3_step(delCached.get());
 			}
 			PruneEmptyPeerLocked(db, userId, dialogId);
-		} else {
-			const auto dir = mediaDirectory(userId, dialogId);
-			if (QDir(dir).exists()) {
-				QDir(dir).removeRecursively();
-			}
-			const auto accountDir = rootPath()
-				+ u"/media/"_q
-				+ QString::number(userId);
-			QDir(accountDir).rmdir(QString::number(dialogId));
-			QDir(rootPath() + u"/media"_q).rmdir(QString::number(userId));
 		}
+		const auto dir = mediaDirectory(userId, dialogId);
+		if (QDir(dir).exists()) {
+			QDir(dir).removeRecursively();
+		}
+		const auto accountDir = rootPath()
+			+ u"/media/"_q
+			+ QString::number(userId);
+		QDir(accountDir).rmdir(QString::number(dialogId));
+		QDir(rootPath() + u"/media"_q).rmdir(QString::number(userId));
 	}
 	AyuArchiveMedia::cancelForDialog(userId, dialogId);
 	NotifyChanges();
