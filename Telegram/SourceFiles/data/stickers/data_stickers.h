@@ -240,6 +240,13 @@ public:
 		std::shared_ptr<ChatHelpers::Show> show,
 		not_null<DocumentData*> document,
 		bool faved);
+	[[nodiscard]] bool serverFavedInitialized() const {
+		return _serverFavedInitialized;
+	}
+	[[nodiscard]] const std::vector<DocumentId> &serverFavedOrder() const {
+		return _serverFavedOrder;
+	}
+	void ensureFavedOriginsLoaded();
 
 	void setsReceived(const QVector<MTPStickerSet> &data, uint64 hash);
 	void masksReceived(const QVector<MTPStickerSet> &data, uint64 hash);
@@ -288,6 +295,9 @@ private:
 		constexpr auto kUpdateTimeout = crl::time(3600'000);
 		return (last == 0) || (now >= last + kUpdateTimeout);
 	}
+	[[nodiscard]] int realServerFavedLimit() const;
+	void rehydrateFavedStickerOrigins();
+	void saveFavedStickerOrigins() const;
 	void checkFavedLimit(
 		StickersSet &set,
 		std::shared_ptr<ChatHelpers::Show> show);
@@ -347,8 +357,10 @@ private:
 	StickersSetsOrder _archivedSetsOrder;
 	StickersSetsOrder _archivedMaskSetsOrder;
 	base::flat_map<StickersType, int> _archivedCounts;
-	base::flat_set<DocumentId> _serverFavedIds;
+	std::vector<DocumentId> _serverFavedOrder;
 	SavedGifs _savedGifs;
+	bool _serverFavedInitialized = false;
+	bool _favedOriginsLoaded = false;
 
 };
 

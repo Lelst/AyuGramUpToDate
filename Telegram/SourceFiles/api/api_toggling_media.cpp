@@ -72,10 +72,11 @@ void ToggleFavedSticker(
 		return;
 	}
 	auto effectiveOrigin = std::move(origin);
-	if (const auto stickerSetOrigin = std::get_if<Data::FileOriginStickerSet>(
-			&effectiveOrigin.data);
-		stickerSetOrigin
+	const auto stickerSetOrigin = std::get_if<Data::FileOriginStickerSet>(
+		&effectiveOrigin.data);
+	if (stickerSetOrigin
 		&& stickerSetOrigin->setId == Data::Stickers::FavedSetId) {
+		document->owner().stickers().ensureFavedOriginsLoaded();
 		if (const auto sticker = document->sticker()) {
 			if (const auto actualOrigin = sticker->setOrigin()) {
 				effectiveOrigin = actualOrigin;

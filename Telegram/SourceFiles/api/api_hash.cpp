@@ -117,7 +117,11 @@ uint64 CountRecentStickersHash(
 }
 
 uint64 CountFavedStickersHash(not_null<Main::Session*> session) {
-	return CountSpecialStickerSetHash(session, Data::Stickers::FavedSetId);
+	const auto &stickers = session->data().stickers();
+	if (!stickers.serverFavedInitialized()) {
+		return 0;
+	}
+	return CountHash(stickers.serverFavedOrder());
 }
 
 uint64 CountFeaturedStickersHash(not_null<Main::Session*> session) {
