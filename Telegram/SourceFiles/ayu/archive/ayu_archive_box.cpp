@@ -13,12 +13,8 @@
 #include "core/application.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
-#include "data/data_folder.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
-#include "dialogs/dialogs_indexed_list.h"
-#include "dialogs/dialogs_main_list.h"
-#include "dialogs/dialogs_row.h"
 #include "history/history.h"
 #include "lang_auto.h"
 #include "main/main_account.h"
@@ -56,8 +52,20 @@ namespace {
 
 [[nodiscard]] PeerData *ResolvePeerForDialog(
 		not_null<Main::Session*> session,
-		ID dialogId) {
+		ID dialogId,
+		int peerType,
+		bool followMigration = false) {
 	const auto bare = uint64(std::abs(dialogId));
+	if (peerType == 2 || peerType == 3) {
+		return session->data().channelLoaded(ChannelId(bare));
+	}
+	if (peerType == 1) {
+		const auto chat = session->data().chatLoaded(ChatId(bare));
+		if (chat && followMigration) {
+			return chat->migrateToOrMe();
+		}
+		return chat;
+	}
 	if (dialogId >= 0) {
 		return session->data().userLoaded(UserId(bare));
 	}
@@ -80,15 +88,21 @@ namespace {
 [[nodiscard]] not_null<PeerData*> ResolveOrCreatePeerForSummary(
 		not_null<Main::Session*> session,
 		const PeerSummary &summary) {
-	if (const auto loaded = ResolvePeerForDialog(session, summary.dialogId)) {
+	if (const auto loaded = ResolvePeerForDialog(
+			session,
+			summary.dialogId,
+			summary.peerType)) {
 		return loaded;
 	}
 	const auto bare = uint64(std::abs(summary.dialogId));
-	if (summary.peerType == 2) {
+	if (summary.peerType == 2 || summary.peerType == 3) {
 		return session->data().channel(ChannelId(bare));
 	}
 	if (summary.peerType == 1) {
 		return session->data().chat(ChatId(bare));
+	}
+	if (summary.dialogId < 0) {
+		return session->data().channel(ChannelId(bare));
 	}
 	return session->data().user(UserId(bare));
 }
@@ -134,22 +148,23 @@ void OpenArchivedChatHistory(
 	return parts.join(u" · "_q);
 }
 
-void DestroyDeletedMessagesInList(not_null<Dialogs::MainList*> list) {
+void DestroyDeletedMessagesInAccount(not_null<Main::Session*> session) {
+	const auto &data = session->data();
 	auto histories = std::vector<not_null<History*>>();
-	for (const auto &row : list->indexed()->all()) {
-		if (const auto history = row->history()) {
+	const auto collect = [&](not_null<PeerData*> peer) {
+		if (const auto history = data.historyLoaded(peer->id)) {
 			histories.push_back(history);
 		}
-	}
+	};
+	data.enumerateUsers([&](not_null<UserData*> user) {
+		collect(user);
+	});
+	data.enumerateGroups(collect);
+	data.enumerateBroadcasts([&](not_null<ChannelData*> channel) {
+		collect(channel);
+	});
 	for (const auto &history : histories) {
 		history->destroyDeletedMessages(0);
-	}
-}
-
-void DestroyDeletedMessagesInAccount(not_null<Main::Session*> session) {
-	DestroyDeletedMessagesInList(session->data().chatsList());
-	if (const auto folder = session->data().folderLoaded(Data::Folder::kId)) {
-		DestroyDeletedMessagesInList(folder->chatsList());
 	}
 }
 
@@ -211,7 +226,11 @@ ArchivePeerRow::ArchivePeerRow(
 	const PeerSummary &summary)
 : PeerListRow(PeerListRowId(static_cast<uint64>(summary.dialogId)))
 , _summary(summary)
-, _resolvedPeer(ResolvePeerForDialog(session, summary.dialogId)) {
+, _resolvedPeer(ResolvePeerForDialog(
+	session,
+	summary.dialogId,
+	summary.peerType,
+	true)) {
 	_displayName = _resolvedPeer
 		? _resolvedPeer->name()
 		: FallbackTitle(_summary);
@@ -467,7 +486,11 @@ base::unique_qptr<Ui::PopupMenu> ArchivePeersController::rowContextMenu(
 			OpenArchivedChatHistory(controller, summary);
 		},
 		&st::menuIconShowInChat);
-	if (const auto peer = ResolvePeerForDialog(&controller->session(), dialogId)) {
+	if (const auto peer = ResolvePeerForDialog(
+			&controller->session(),
+			summary.dialogId,
+			summary.peerType,
+			true)) {
 		menu->addAction(
 			tr::ayu_ArchiveOpenChat(tr::now),
 			[=] {
@@ -541,13 +564,24 @@ void ArchivePeersController::deleteSelected(
 	if (selectedIds.empty()) {
 		return;
 	}
+	struct TargetDialog {
+		PeerListRowId rowId = 0;
+		ID dialogId = 0;
+		int peerType = 0;
+	};
+	auto targets = std::vector<TargetDialog>();
+	targets.reserve(selectedIds.size());
 	auto totalBytes = int64(0);
 	for (const auto id : selectedIds) {
 		const auto dialogId = static_cast<ID>(id);
 		const auto it = _summaryByDialog.find(dialogId);
+		const auto peerType = (it != _summaryByDialog.end())
+			? it->second.peerType
+			: 0;
 		if (it != _summaryByDialog.end()) {
 			totalBytes += it->second.totalBytes;
 		}
+		targets.push_back({ id, dialogId, peerType });
 	}
 	const auto userId = SessionUserId(&session());
 	const auto count = int(selectedIds.size());
@@ -562,20 +596,20 @@ void ArchivePeersController::deleteSelected(
 			lt_item,
 			sizeText),
 		.confirmed = [=](Fn<void()> &&close) {
-			for (const auto id : selectedIds) {
-				const auto dialogId = static_cast<ID>(id);
-				clearDialogArchive(userId, dialogId);
+			for (const auto &target : targets) {
+				clearDialogArchive(userId, target.dialogId);
 				if (const auto peer = ResolvePeerForDialog(
 						&controller->session(),
-						dialogId)) {
+						target.dialogId,
+						target.peerType)) {
 					if (const auto history = peer->owner().historyLoaded(peer)) {
 						history->destroyDeletedMessages(0);
 					}
 				}
 				if (weak) {
-					weak->_selectedIds.remove(id);
-					weak->_summaryByDialog.erase(dialogId);
-					if (const auto row = weak->delegate()->peerListFindRow(id)) {
+					weak->_selectedIds.remove(target.rowId);
+					weak->_summaryByDialog.erase(target.dialogId);
+					if (const auto row = weak->delegate()->peerListFindRow(target.rowId)) {
 						weak->delegate()->peerListRemoveRow(row);
 					}
 				}
