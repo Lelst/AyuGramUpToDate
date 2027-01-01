@@ -140,3 +140,20 @@ ayuWidgetRunButton: RoundButton(defaultLightButton) {
 }
 
 ayuContactsMutualIndicatorSkip: 5px;
+
+ayuHistoryTopBarPill: RoundButton(defaultLightButton) {
+	textBg: lightButtonBgOver;
+	textBgOver: lightButtonBgRipple;
+	width: -20px;
+	height: 28px;
+	textTop: 5px;
+	style: TextStyle(semiboldTextStyle) {
+		font: font(12px semibold);
+	}
+}
+
+ayuHistoryTopBarPillSkip: 6px;
+ayuHistoryTopBarPillRight: 12px;
+
+ayuArchiveRowActionSize: 32px;
+ayuArchiveRowActionRight: 10px;

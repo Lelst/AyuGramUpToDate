@@ -124,6 +124,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_session_controller.h"
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive_media.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_worker.h"
 #include "ayu/features/forward/ayu_forward.h"
@@ -4014,6 +4015,14 @@ void ApiWrap::requestHistory(
 				parsed.noSkipRange,
 				messageId,
 				slice);
+			AyuArchiveMedia::injectArchivedMessagesIntoSlice(
+				history,
+				result,
+				messageId,
+				slice,
+				parsed.messageIds,
+				parsed.noSkipRange,
+				parsed.fullCount);
 			if (callbacks) {
 				for (const auto &callback : *callbacks) {
 					callback(result);

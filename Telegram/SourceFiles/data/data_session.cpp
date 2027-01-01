@@ -107,6 +107,7 @@ namespace Test {
 } // namespace Test
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/filters/filters_controller.h"
@@ -3240,16 +3241,18 @@ void Session::updateEditedMessage(const MTPMessage &data) {
 			&& !existing->isLocal()
 			&& !existing->author()->isSelf()
 			&& !edit.isEditHide;
+		const auto shouldSave = save && AyuArchive::shouldSaveEdit(existing, edit);
+		if (shouldSave) {
+			AyuMessages::addEditedMessage(existing);
+		}
 		const auto &msg = existing->originalText();
 		const auto skip = save
+			&& !shouldSave
 			&& (msg.empty()
 				|| (edit.richPage
 					? (Iv::FlattenRichPageSummary(edit.richPage) == msg)
 					: (edit.textWithEntities == msg)));
 		if (!skip) {
-			if (save) {
-				AyuMessages::addEditedMessage(existing);
-			}
 			FiltersController::invalidate(existing);
 		}
 	}
@@ -3263,6 +3266,7 @@ void Session::updateEditedMessage(const MTPMessage &data) {
 	}, [&](const auto &data) {
 		existing->applyEdition(HistoryMessageEdition(_session, data));
 	});
+	AyuArchive::cacheMessageSnapshot(existing);
 }
 
 void Session::processMessages(
@@ -3531,10 +3535,8 @@ void Session::processMessagesDeleted(
 	Tgw::ClearMessagesStorage(_session, peerId, data);
 	const auto list = messagesList(peerId);
 	const auto affected = historyLoaded(peerId);
-	if (!list && !affected) {
-		return;
-	}
 
+	auto missingIds = std::vector<MsgId>();
 	auto toDestroy = std::vector<not_null<HistoryItem*>>();
 	auto historiesToCheck = base::flat_set<not_null<History*>>();
 	for (const auto &messageId : data) {
@@ -3544,8 +3546,11 @@ void Session::processMessagesDeleted(
 			history->rememberDeletedMessage(messageId.v);
 			toDestroy.push_back(i->second);
 			historiesToCheck.emplace(history);
-		} else if (affected) {
-			affected->unknownMessageDeleted(messageId.v);
+		} else {
+			missingIds.push_back(MsgId(messageId.v));
+			if (affected) {
+				affected->unknownMessageDeleted(messageId.v);
+			}
 		}
 	}
 	std::erase_if(toDestroy, SaveDeletedMessage);
@@ -3554,6 +3559,17 @@ void Session::processMessagesDeleted(
 		for (const auto &item : toDestroy) {
 			item->destroy();
 		}
+	}
+	if (!missingIds.empty()) {
+		const auto dialogId = peerIsChannel(peerId)
+			? -ID(peerToChannel(peerId).bare)
+			: peerIsChat(peerId)
+			? -ID(peerToChat(peerId).bare)
+			: ID(peerToUser(peerId).bare);
+		AyuArchive::promoteCachedChannelMessages(
+			_session,
+			dialogId,
+			missingIds);
 	}
 	for (const auto &history : historiesToCheck) {
 		if (!history->chatListMessageKnown()) {
@@ -3564,6 +3580,7 @@ void Session::processMessagesDeleted(
 
 void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
 	Tgw::ClearNonChannelStorage(_session, data);
+	auto missingIds = std::vector<MsgId>();
 	auto toDestroy = std::vector<not_null<HistoryItem*>>();
 	auto historiesToCheck = base::flat_set<not_null<History*>>();
 	for (const auto &messageId : data) {
@@ -3571,6 +3588,8 @@ void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
 			const auto history = item->history();
 			toDestroy.push_back(item);
 			historiesToCheck.emplace(history);
+		} else {
+			missingIds.push_back(MsgId(messageId.v));
 		}
 	}
 	std::erase_if(toDestroy, SaveDeletedMessage);
@@ -3579,6 +3598,9 @@ void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
 		for (const auto &item : toDestroy) {
 			item->destroy();
 		}
+	}
+	if (!missingIds.empty()) {
+		AyuArchive::promoteCachedNonChannelMessages(_session, missingIds);
 	}
 	for (const auto &history : historiesToCheck) {
 		if (!history->chatListMessageKnown()) {
@@ -4220,6 +4242,11 @@ not_null<DocumentData*> Session::document(DocumentId id) {
 			std::make_unique<DocumentData>(this, id)).first;
 	}
 	return i->second.get();
+}
+
+DocumentData *Session::documentLoaded(DocumentId id) const {
+	const auto i = _documents.find(id);
+	return (i != _documents.cend()) ? i->second.get() : nullptr;
 }
 
 not_null<DocumentData*> Session::processDocument(

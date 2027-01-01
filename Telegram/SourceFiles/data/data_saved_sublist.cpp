@@ -29,6 +29,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtGui/QPainter>
 
+// AyuGram includes
+#include "ayu/archive/ayu_archive.h"
+#include "ayu/archive/ayu_archive_media.h"
+#include "ayu/ayu_settings.h"
+#include "ayu/utils/telegram_helpers.h"
+
+
 namespace Data {
 namespace {
 
@@ -395,7 +402,9 @@ bool SavedSublist::applyUpdate(const MessageUpdate &update) {
 }
 
 bool SavedSublist::processMessagesIsEmpty(
-		const MTPmessages_Messages &result) {
+		const MTPmessages_Messages &result,
+		LoadDirection direction,
+		MsgId aroundId) {
 	const auto guard = gsl::finally([&] { _listChanges.fire({}); });
 
 	const auto list = result.match([&](
@@ -431,7 +440,47 @@ bool SavedSublist::processMessagesIsEmpty(
 		return data.vcount().v;
 	});
 
+	const auto injectSelfNotes = !_parent->parentChat()
+		&& sublistPeer()->isSelf();
+	const auto sublistPeerId = ID(sublistPeer()->id.value);
 	if (list.isEmpty()) {
+		if (injectSelfNotes) {
+			if (direction == LoadDirection::Around) {
+				AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+					owningHistory(),
+					_list,
+					1,
+					0,
+					0,
+					sublistPeerId);
+				if (!_list.empty()) {
+					_skippedBefore = 0;
+					_skippedAfter = 0;
+					_fullCount = int(_list.size());
+					return false;
+				}
+			} else if (direction == LoadDirection::Before) {
+				if (!_list.empty() && _list.back().bare > 1) {
+					AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+						owningHistory(),
+						_list,
+						1,
+						ID(_list.back().bare - 1),
+						0,
+						sublistPeerId);
+				}
+			} else if (direction == LoadDirection::After) {
+				if (!_list.empty()) {
+					AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+						owningHistory(),
+						_list,
+						ID(_list.front().bare + 1),
+						0,
+						0,
+						sublistPeerId);
+				}
+			}
+		}
 		return true;
 	}
 
@@ -444,9 +493,16 @@ bool SavedSublist::processMessagesIsEmpty(
 	if (toFront) {
 		refreshed.reserve(_list.size() + list.size());
 	}
+	auto liveIdsToHeal = std::vector<MsgId>();
+	liveIdsToHeal.reserve(list.size());
 	auto skipped = 0;
 	for (const auto &message : list) {
 		if (const auto item = owner().addNewMessage(message, localFlags, type)) {
+			if (item->isRegular()
+				&& !item->isDeleted()
+				&& IsServerMsgId(item->id)) {
+				liveIdsToHeal.push_back(item->id);
+			}
 			if (item->sublistPeerId() == sublistPeer()->id
 				&& item->isRegular()) {
 				if (toFront && item->id > _list.front()) {
@@ -466,18 +522,119 @@ bool SavedSublist::processMessagesIsEmpty(
 		_list = std::move(refreshed);
 	}
 
-	_fullCount = ReconcileSkippedCounts(
-		_skippedBefore,
-		_skippedAfter,
-		toFront,
-		wasSize,
-		int(_list.size()),
-		fullCount - skipped);
+	const auto saveDeleted = AyuSettings::getInstance().saveDeletedMessages();
+	const auto userId = ID(
+		session().userId().bare & PeerId::kChatTypeMask);
+	const auto dialogId = getDialogIdFromPeer(owningHistory()->peer);
+	if (saveDeleted
+		&& !liveIdsToHeal.empty()
+		&& AyuArchive::mayHaveDeletedMessages(userId, dialogId)) {
+		AyuArchive::removeFalseDeletedForLiveIds(
+			userId,
+			dialogId,
+			liveIdsToHeal);
+	}
+
+	const auto allReturned = (result.type() == mtpc_messages_messages);
+	auto archiveMinId = ID(0);
+	auto archiveMaxId = ID(0);
+	auto totalArchived = 0;
+	if (injectSelfNotes && saveDeleted) {
+		const auto minLive = IdFromMessage(list.back()).bare;
+		const auto maxLive = IdFromMessage(list.front()).bare;
+		archiveMinId = ID(minLive);
+		archiveMaxId = ID(maxLive);
+		if (allReturned) {
+			archiveMinId = 1;
+			archiveMaxId = 0;
+		} else if (direction == LoadDirection::Before) {
+			if (list.size() < kMessagesPerPage) {
+				archiveMinId = 1;
+			}
+			if (aroundId.bare > 1) {
+				archiveMaxId = std::max(archiveMaxId, ID(aroundId.bare - 1));
+			}
+		} else if (direction == LoadDirection::After) {
+			if (aroundId > 0) {
+				archiveMinId = std::min(archiveMinId, ID(aroundId.bare + 1));
+			}
+			if (_skippedAfter == 0 || list.size() < kMessagesPerPage) {
+				archiveMaxId = 0;
+			}
+		} else if (!aroundId) {
+			if (list.size() < kMessagesPerPage) {
+				archiveMinId = 1;
+			}
+			archiveMaxId = 0;
+		} else {
+			const auto newerHalf = kMessagesPerPage / 2;
+			const auto olderHalf = kMessagesPerPage - newerHalf;
+			auto newerCount = 0;
+			auto olderCount = 0;
+			for (const auto &message : list) {
+				if (IdFromMessage(message) >= aroundId) {
+					++newerCount;
+				} else {
+					++olderCount;
+				}
+			}
+			if (olderCount < olderHalf) {
+				archiveMinId = 1;
+			}
+			if (_skippedAfter == 0 || newerCount < newerHalf) {
+				archiveMaxId = 0;
+			}
+		}
+		AyuArchiveMedia::injectArchivedMessagesIntoDescendingList(
+			owningHistory(),
+			_list,
+			archiveMinId,
+			archiveMaxId,
+			0,
+			sublistPeerId);
+	}
+
+	const auto allLoadedAround = injectSelfNotes
+		&& saveDeleted
+		&& (direction == LoadDirection::Around)
+		&& (allReturned
+			|| (aroundId > 0 && archiveMinId == 1 && archiveMaxId == 0));
+	if (allLoadedAround) {
+		_skippedBefore = 0;
+		_skippedAfter = 0;
+		_fullCount = int(_list.size());
+	} else {
+		if (injectSelfNotes && saveDeleted) {
+			if ((direction == LoadDirection::Around) && (aroundId > 0)) {
+				if (archiveMinId == 1) {
+					_skippedBefore = 0;
+				}
+				if (archiveMaxId == 0) {
+					_skippedAfter = 0;
+				}
+			}
+			if (AyuArchive::mayHaveDeletedMessages(userId, dialogId)) {
+				totalArchived = AyuArchive::countDeletedMessages(
+					userId,
+					dialogId,
+					0,
+					sublistPeerId);
+			}
+		}
+		_fullCount = ReconcileSkippedCounts(
+			_skippedBefore,
+			_skippedAfter,
+			toFront,
+			wasSize,
+			int(_list.size()),
+			fullCount - skipped + totalArchived);
+	}
 
 	checkReadTillEnd();
 
 	Ensures(list.size() >= skipped);
-	return (list.size() == skipped);
+	return (list.size() == skipped)
+		&& (direction != LoadDirection::Around || _list.empty());
 }
 
 void SavedSublist::setInboxReadTill(
@@ -1127,7 +1284,7 @@ void SavedSublist::loadAround(MsgId id) {
 			}
 			_skippedBefore = std::nullopt;
 			_list.clear();
-			if (processMessagesIsEmpty(result)) {
+			if (processMessagesIsEmpty(result, LoadDirection::Around, id)) {
 				_fullCount = _skippedBefore = _skippedAfter = 0;
 				if (!_parent->parentChat()
 					&& !_chatListMessage.value_or(nullptr)) {
@@ -1207,7 +1364,10 @@ void SavedSublist::loadBefore() {
 				return;
 			} else if (_list.back() != last) {
 				loadBefore();
-			} else if (processMessagesIsEmpty(result)) {
+			} else if (processMessagesIsEmpty(
+					result,
+					LoadDirection::Before,
+					last)) {
 				_skippedBefore = 0;
 				if (_skippedAfter == 0) {
 					_fullCount = _list.size();
@@ -1254,7 +1414,10 @@ void SavedSublist::loadAfter() {
 				return;
 			} else if (_list.front() != first) {
 				loadAfter();
-			} else if (processMessagesIsEmpty(result)) {
+			} else if (processMessagesIsEmpty(
+					result,
+					LoadDirection::After,
+					first)) {
 				_skippedAfter = 0;
 				if (_skippedBefore == 0) {
 					_fullCount = _list.size();

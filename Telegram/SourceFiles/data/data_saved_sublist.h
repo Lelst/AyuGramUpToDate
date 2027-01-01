@@ -20,6 +20,7 @@ namespace Data {
 class Session;
 class Histories;
 class SavedMessages;
+enum class LoadDirection : char;
 struct MessagePosition;
 struct MessageUpdate;
 struct SublistReadTillUpdate;
@@ -156,7 +157,10 @@ private:
 	[[nodiscard]] bool buildFromData(not_null<Viewer*> viewer);
 	[[nodiscard]] bool applyUpdate(const MessageUpdate &update);
 	void appendClientSideMessages(MessagesSlice &slice);
-	bool processMessagesIsEmpty(const MTPmessages_Messages &result);
+	bool processMessagesIsEmpty(
+		const MTPmessages_Messages &result,
+		LoadDirection direction,
+		MsgId aroundId = 0);
 	void loadAround(MsgId id);
 	void loadBefore();
 	void loadAfter();

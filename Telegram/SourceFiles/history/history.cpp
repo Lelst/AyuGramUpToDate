@@ -87,6 +87,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QPainter>
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
+#include "ayu/archive/ayu_archive_media.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_state.h"
 
@@ -640,13 +642,21 @@ not_null<HistoryItem*> History::createItem(
 		bool newMessage) {
 	owner().fillMessagePeers(peer->id, message);
 	if (const auto result = owner().message(peer, id)) {
-		if (detachExistingItem) {
-			result->removeMainView(Data::ViewRemovalReason::Detached);
+		if (result->isDeleted()
+			&& IsServerMsgId(id)
+			&& message.type() != mtpc_messageEmpty
+			&& !(localFlags & (MessageFlag::FakeHistoryItem
+				| MessageFlag::AdminLogEntry))) {
+			result->destroy();
+		} else {
+			if (detachExistingItem) {
+				result->removeMainView(Data::ViewRemovalReason::Detached);
+			}
+			if (result->needsUpdateForVideoQualities(message)) {
+				owner().updateEditedMessage(message);
+			}
+			return result;
 		}
-		if (result->needsUpdateForVideoQualities(message)) {
-			owner().updateEditedMessage(message);
-		}
-		return result;
 	}
 	const auto result = message.match([&](const auto &data) {
 		return makeMessage(id, data, localFlags);
@@ -844,10 +854,15 @@ void History::destroyMessagesBySublist(
 
 void History::destroyDeletedMessages(MsgId topicRootId) {
 	auto toDestroy = std::vector<not_null<HistoryItem*>>();
+	auto toRevert = std::vector<not_null<HistoryItem*>>();
 	for (const auto &message : _items) {
-		if (message->isDeleted()
-			&& (!topicRootId || message->topicRootId() == topicRootId)) {
+		if (topicRootId && message->topicRootId() != topicRootId) {
+			continue;
+		}
+		if (message->isDeleted()) {
 			toDestroy.push_back(message.get());
+		} else if (message->isRestoredFromArchive()) {
+			toRevert.push_back(message.get());
 		}
 	}
 	if (!toDestroy.empty()) {
@@ -855,6 +870,9 @@ void History::destroyDeletedMessages(MsgId topicRootId) {
 	}
 	for (const auto &item : toDestroy) {
 		item->destroy();
+	}
+	for (const auto &item : toRevert) {
+		item->clearArchivedMedia();
 	}
 }
 
@@ -1163,6 +1181,19 @@ not_null<HistoryItem*> History::addNewToBack(
 		const auto till = loadedAtBottom() ? ServerMaxMsgId : maxMsgId();
 		if (_messages) {
 			_messages->addExisting(item->id, { from, till });
+			if (till == ServerMaxMsgId) {
+				auto archived = std::vector<MsgId>{ item->id };
+				AyuArchiveMedia::injectArchivedMessagesIntoInitialSlice(
+					this,
+					archived,
+					{ item->id, ServerMaxMsgId });
+				if (archived.size() > 1) {
+					_messages->addSlice(
+						std::move(archived),
+						{ item->id, ServerMaxMsgId },
+						{});
+				}
+			}
 		}
 		if (const auto types = item->sharedMediaTypes()) {
 			auto &storage = session().storage();
@@ -4233,6 +4264,10 @@ Data::HistoryMessages &History::messages() {
 			ranges::sort(list);
 		}
 		if (max || (loadedAtTop() && loadedAtBottom())) {
+			AyuArchiveMedia::injectArchivedMessagesIntoInitialSlice(
+				this,
+				list,
+				{ from, till });
 			_messages->addSlice(std::move(list), { from, till }, {});
 		}
 	}
@@ -4644,6 +4679,30 @@ void History::clear(ClearType type, bool markEmpty) {
 
 	owner().notifyHistoryChangeDelayed(this);
 	owner().sendHistoryChangeNotifications();
+}
+
+void History::archiveUpTill(MsgId availableMinId) {
+	if (!AyuSettings::getInstance().saveDeletedMessages()
+		|| availableMinId <= 0) {
+		return;
+	}
+	auto toArchive = std::vector<not_null<HistoryItem*>>();
+	for (const auto &item : _items) {
+		if (item->isRegular()
+			&& !item->isService()
+			&& !item->isDeleted()
+			&& IsServerMsgId(item->id)
+			&& item->id <= availableMinId) {
+			toArchive.push_back(item.get());
+		}
+	}
+	if (!toArchive.empty()) {
+		AyuArchive::archiveDeletedMessages(toArchive);
+	}
+	AyuArchive::promoteCachedUpTill(
+		&session(),
+		getDialogIdFromPeer(peer),
+		availableMinId);
 }
 
 void History::clearUpTill(MsgId availableMinId) {

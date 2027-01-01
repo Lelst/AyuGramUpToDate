@@ -7,6 +7,8 @@
 #include "ayu/ui/message_history/history_item.h"
 
 #include "api/api_text_entities.h"
+#include "ayu/archive/ayu_archive.h"
+#include "ayu/archive/ayu_archive_media.h"
 #include "ayu/data/entities.h"
 #include "ayu/ui/message_history/history_inner.h"
 #include "ayu/utils/ayu_mapper.h"
@@ -25,6 +27,8 @@
 #include "lang/lang_keys.h"
 #include "ui/text/text_utilities.h"
 #include "ui/basic_click_handlers.h"
+
+#include <cstdlib>
 
 namespace MessageHistory {
 
@@ -76,15 +80,26 @@ void GenerateItems(
 	not_null<HistoryView::ElementDelegate*> delegate,
 	not_null<History*> history,
 	const AyuMessageBase &message,
-	Fn<void(OwnedItem item, TimeId sentDate, MsgId)> callback) {
+	Fn<void(OwnedItem item, TimeId sentDate, MsgId)> callback,
+	const std::optional<QString> &compareNewerText) {
 	const auto owner = &history->owner();
 	const auto from = [&]() -> PeerData* {
-		if (const auto user = owner->userLoaded(message.fromId)) {
+		if (!message.fromId) {
+			return nullptr;
+		}
+		const auto bare = uint64(std::abs(message.fromId));
+		if (message.fromId < 0) {
+			if (const auto channel = owner->channelLoaded(ChannelId(bare))) {
+				return channel;
+			}
+			return owner->chatLoaded(ChatId(bare));
+		}
+		if (const auto user = owner->userLoaded(UserId(bare))) {
 			return user;
-		} else if (const auto channel = owner->channelLoaded(message.fromId)) {
+		} else if (const auto channel = owner->channelLoaded(ChannelId(bare))) {
 			return channel;
 		}
-		return owner->chatLoaded(message.fromId);
+		return owner->chatLoaded(ChatId(bare));
 	}();
 	const auto date = message.entityCreateDate;
 	const auto addPart = [&](
@@ -108,7 +123,19 @@ void GenerateItems(
 			? QString::fromStdString(message.postAuthor)
 			: from
 			? QString()
-			: u"unknown user: %1"_q.arg(message.fromId);
+			: [&] {
+				auto title = AyuArchive::getPeerTitle(
+					message.userId,
+					message.fromId);
+				if (title.isEmpty() && message.fromId > 0) {
+					title = AyuArchive::getPeerTitle(
+						message.userId,
+						-message.fromId);
+				}
+				return !title.isEmpty()
+					? title
+					: u"unknown user: %1"_q.arg(message.fromId);
+			}();
 		return history->makeMessage({
 			.id = history->nextNonHistoryEntryId(),
 			.flags = flags,
@@ -129,6 +156,20 @@ void GenerateItems(
 	textAndEntities.entities = Api::EntitiesFromMTP(
 		&history->session(),
 		entities.v);
+	if (compareNewerText.has_value()) {
+		textAndEntities = AyuArchiveMedia::buildEditDiffText(
+			textAndEntities,
+			compareNewerText);
+	}
+	if (const auto mediaItem = AyuArchiveMedia::buildArchivedHistoryItem(
+			history,
+			message,
+			from,
+			date,
+			textAndEntities)) {
+		addPart(mediaItem, sentDate);
+		return;
+	}
 	addSimpleTextMessage(std::move(textAndEntities));
 }
 

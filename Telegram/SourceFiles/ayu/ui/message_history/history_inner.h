@@ -20,6 +20,7 @@
 #include "ui/dragging_scroll_manager.h"
 #include "ui/rp_widget.h"
 
+class QPainter;
 struct ChatRestrictionsInfo;
 
 namespace Main {
@@ -51,6 +52,10 @@ class Thread;
 namespace Api {
 struct SendOptions;
 } // namespace Api
+
+namespace AyuArchive {
+struct ChatEditRecord;
+} // namespace AyuArchive
 
 namespace MessageHistory {
 
@@ -92,6 +97,10 @@ public:
 	void restoreState(not_null<SectionMemento*> memento);
 
 	void applySearch(const QString &query);
+	[[nodiscard]] const QString &searchQuery() const {
+		return _searchQuery;
+	}
+	void setChatMode(ChatMode mode);
 
 	[[nodiscard]] rpl::producer<int> selectedCountChanges() const;
 	[[nodiscard]] MessageIdsList getSelectedIds() const;
@@ -294,6 +303,8 @@ private:
 	void deleteItemsConfirmed(const MessageIdsList &ids);
 	void removeItems(const base::flat_set<not_null<HistoryItem*>> &items);
 
+	[[nodiscard]] bool isShowingEdits() const;
+	void reload();
 	void clearViewPointers();
 	void updateVisibleTopItem();
 	void preloadMore(Direction direction);
@@ -305,6 +316,9 @@ private:
 	void addMessages(
 		Direction direction,
 		const std::vector<AyuMessageBase> &messages);
+	void addChatEditedMessages(
+		Direction direction,
+		const std::vector<AyuArchive::ChatEditRecord> &records);
 	Element *viewForItem(const HistoryItem *item);
 	[[nodiscard]] bool myView(not_null<const Element*> view) const;
 
@@ -405,6 +419,8 @@ private:
 	int _loadRequestNum = 0;
 	Ui::Text::String _emptyText;
 	QString _searchQuery;
+	ChatMode _chatMode = ChatMode::Deleted;
+	std::optional<QString> _oldestEditedText;
 
 	MouseAction _mouseAction = MouseAction::None;
 	TextSelectType _mouseSelectType = TextSelectType::Letters;

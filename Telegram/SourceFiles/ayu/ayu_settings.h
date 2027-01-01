@@ -343,6 +343,13 @@ public:
 	[[nodiscard]] bool showNightModeToggleInDrawer() const { return _showNightModeToggleInDrawer.current(); }
 	[[nodiscard]] bool showGhostToggleInDrawer() const { return _showGhostToggleInDrawer.current(); }
 	[[nodiscard]] bool showStreamerToggleInDrawer() const { return _showStreamerToggleInDrawer.current(); }
+	[[nodiscard]] bool showClearArchiveInDrawer() const { return _showClearArchiveInDrawer.current(); }
+	[[nodiscard]] bool showEditHistoryDiff() const { return _showEditHistoryDiff.current(); }
+	[[nodiscard]] bool archivePrivateChats() const { return _archivePrivateChats.current(); }
+	[[nodiscard]] bool archiveGroups() const { return _archiveGroups.current(); }
+	[[nodiscard]] bool archiveChannels() const { return _archiveChannels.current(); }
+	[[nodiscard]] bool archiveViewOnceMedia() const { return _archiveViewOnceMedia.current(); }
+	[[nodiscard]] bool showArchiveFinderActions() const { return _showArchiveFinderActions.current(); }
 	[[nodiscard]] bool showGhostToggleInTray() const { return _showGhostToggleInTray.current(); }
 	[[nodiscard]] bool showStreamerToggleInTray() const { return _showStreamerToggleInTray.current(); }
 	[[nodiscard]] const QString &monoFont() const { return _monoFont.current(); }
@@ -436,6 +443,13 @@ public:
 	void setShowNightModeToggleInDrawer(bool val);
 	void setShowGhostToggleInDrawer(bool val);
 	void setShowStreamerToggleInDrawer(bool val);
+	void setShowClearArchiveInDrawer(bool val);
+	void setShowEditHistoryDiff(bool val);
+	void setArchivePrivateChats(bool val);
+	void setArchiveGroups(bool val);
+	void setArchiveChannels(bool val);
+	void setArchiveViewOnceMedia(bool val);
+	void setShowArchiveFinderActions(bool val);
 	void setShowGhostToggleInTray(bool val);
 	void setShowStreamerToggleInTray(bool val);
 	void setMonoFont(const QString &val);
@@ -597,6 +611,20 @@ public:
 	[[nodiscard]] rpl::producer<bool> showGhostToggleInDrawerChanges() const { return _showGhostToggleInDrawer.changes(); }
 	[[nodiscard]] rpl::producer<bool> showStreamerToggleInDrawerValue() const { return _showStreamerToggleInDrawer.value(); }
 	[[nodiscard]] rpl::producer<bool> showStreamerToggleInDrawerChanges() const { return _showStreamerToggleInDrawer.changes(); }
+	[[nodiscard]] rpl::producer<bool> showClearArchiveInDrawerValue() const { return _showClearArchiveInDrawer.value(); }
+	[[nodiscard]] rpl::producer<bool> showClearArchiveInDrawerChanges() const { return _showClearArchiveInDrawer.changes(); }
+	[[nodiscard]] rpl::producer<bool> showEditHistoryDiffValue() const { return _showEditHistoryDiff.value(); }
+	[[nodiscard]] rpl::producer<bool> showEditHistoryDiffChanges() const { return _showEditHistoryDiff.changes(); }
+	[[nodiscard]] rpl::producer<bool> archivePrivateChatsValue() const { return _archivePrivateChats.value(); }
+	[[nodiscard]] rpl::producer<bool> archivePrivateChatsChanges() const { return _archivePrivateChats.changes(); }
+	[[nodiscard]] rpl::producer<bool> archiveGroupsValue() const { return _archiveGroups.value(); }
+	[[nodiscard]] rpl::producer<bool> archiveGroupsChanges() const { return _archiveGroups.changes(); }
+	[[nodiscard]] rpl::producer<bool> archiveChannelsValue() const { return _archiveChannels.value(); }
+	[[nodiscard]] rpl::producer<bool> archiveChannelsChanges() const { return _archiveChannels.changes(); }
+	[[nodiscard]] rpl::producer<bool> archiveViewOnceMediaValue() const { return _archiveViewOnceMedia.value(); }
+	[[nodiscard]] rpl::producer<bool> archiveViewOnceMediaChanges() const { return _archiveViewOnceMedia.changes(); }
+	[[nodiscard]] rpl::producer<bool> showArchiveFinderActionsValue() const { return _showArchiveFinderActions.value(); }
+	[[nodiscard]] rpl::producer<bool> showArchiveFinderActionsChanges() const { return _showArchiveFinderActions.changes(); }
 	[[nodiscard]] rpl::producer<bool> showGhostToggleInTrayValue() const { return _showGhostToggleInTray.value(); }
 	[[nodiscard]] rpl::producer<bool> showGhostToggleInTrayChanges() const { return _showGhostToggleInTray.changes(); }
 	[[nodiscard]] rpl::producer<bool> showStreamerToggleInTrayValue() const { return _showStreamerToggleInTray.value(); }
@@ -723,6 +751,13 @@ private:
 	rpl::variable<bool> _showNightModeToggleInDrawer = true;
 	rpl::variable<bool> _showGhostToggleInDrawer = true;
 	rpl::variable<bool> _showStreamerToggleInDrawer = false;
+	rpl::variable<bool> _showClearArchiveInDrawer = true;
+	rpl::variable<bool> _showEditHistoryDiff = true;
+	rpl::variable<bool> _archivePrivateChats = true;
+	rpl::variable<bool> _archiveGroups = true;
+	rpl::variable<bool> _archiveChannels = true;
+	rpl::variable<bool> _archiveViewOnceMedia = true;
+	rpl::variable<bool> _showArchiveFinderActions = true;
 	rpl::variable<bool> _showGhostToggleInTray = true;
 	rpl::variable<bool> _showStreamerToggleInTray = false;
 	rpl::variable<bool> _hidePremiumStatuses = false;

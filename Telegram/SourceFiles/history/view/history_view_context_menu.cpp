@@ -1411,6 +1411,7 @@ void AddMessageActions(
 			? request.view->context()
 			: Context::History;
 		AyuUi::AddHistoryAction(menu, request.item);
+		AyuUi::AddArchiveAndBookmarkActions(menu, request.item);
 		AyuUi::AddHideMessageAction(menu, request.item);
 		AyuUi::AddUserMessagesAction(menu, request.item);
 		AyuUi::AddRepeatMessageAction(menu, request.item, context);

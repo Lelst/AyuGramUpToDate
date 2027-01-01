@@ -16,6 +16,7 @@ namespace Data {
 
 class ForumTopic;
 class Histories;
+enum class LoadDirection : char;
 struct MessagePosition;
 struct MessagesSlice;
 struct MessageUpdate;
@@ -95,7 +96,10 @@ private:
 	void injectRootDivider(
 		not_null<HistoryItem*> root,
 		not_null<MessagesSlice*> slice);
-	bool processMessagesIsEmpty(const MTPmessages_Messages &result);
+	bool processMessagesIsEmpty(
+		const MTPmessages_Messages &result,
+		LoadDirection direction,
+		MsgId aroundId = 0);
 	void loadAround(MsgId id);
 	void loadBefore();
 	void loadAfter();

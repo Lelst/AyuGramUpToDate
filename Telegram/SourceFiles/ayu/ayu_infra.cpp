@@ -6,6 +6,7 @@
 // Copyright @Radolyn, 2026
 #include "ayu/ayu_infra.h"
 
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/data/ayu_database.h"
 #include "ayu/features/translator/ayu_translator.h"
 #include "ayu/ui/ayu_logo.h"
@@ -47,6 +48,7 @@ void InitUiSettings() {
 
 void InitDatabase() {
 	AyuDatabase::initialize();
+	AyuArchive::initialize();
 }
 
 void InitWorker() {

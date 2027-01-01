@@ -8,6 +8,7 @@
 
 #include "api/api_sending.h"
 #include "apiwrap.h"
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/filters/filters_controller.h"
 #include "ayu/features/forward/ayu_forward.h"
@@ -21,6 +22,7 @@
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_state.h"
 #include "base/call_delayed.h"
+#include "base/platform/base_platform_info.h"
 #include "base/random.h"
 #include "base/unixtime.h"
 #include "core/file_utilities.h"
@@ -41,6 +43,7 @@
 #include "mainwidget.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "ui/widgets/menu/menu_item_base.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
@@ -48,6 +51,8 @@
 #include "styles/style_ayu_icons.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
+
+#include <QtCore/QFileInfo>
 
 namespace AyuUi {
 namespace {
@@ -589,6 +594,51 @@ void AddHistoryAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
 					0));
 		}
 	}, &st::ayuEditsHistoryIcon);
+}
+
+void AddArchiveAndBookmarkActions(
+		not_null<Ui::PopupMenu*> menu,
+		HistoryItem *item,
+		bool hasDocumentFinderAction) {
+	if (!item) {
+		return;
+	}
+	const auto &settings = AyuSettings::getInstance();
+	const auto history = item->history();
+	const auto userId = ID(
+		history->session().userId().bare & PeerId::kChatTypeMask);
+	const auto dialogId = getDialogIdFromPeer(history->peer);
+
+	if (settings.showArchiveFinderActions()) {
+		const auto archivedPath = AyuArchive::getArchivedMediaAbsolutePath(
+			userId,
+			dialogId,
+			item->id.bare);
+		if (!archivedPath.isEmpty()) {
+			const auto showInFolderText = Platform::IsMac()
+				? tr::lng_context_show_in_finder(tr::now)
+				: tr::lng_context_show_in_folder(tr::now);
+			const auto hasShowInFolder = hasDocumentFinderAction
+				|| ranges::contains(
+					menu->items(),
+					showInFolderText,
+					&Ui::Menu::ItemBase::text);
+			const auto media = item->media();
+			const auto doc = media ? media->document() : nullptr;
+			const auto docPath = (doc && !doc->loading())
+				? doc->filepath(true)
+				: QString();
+			const auto alreadyShown = hasShowInFolder
+				&& !docPath.isEmpty()
+				&& (QFileInfo(docPath) == QFileInfo(archivedPath));
+			if (!alreadyShown) {
+				menu->addAction(
+					tr::ayu_ArchiveRevealInFinder(tr::now),
+					[=] { File::ShowInFolder(archivedPath); },
+					&st::menuIconShowInFolder);
+			}
+		}
+	}
 }
 
 void AddHideMessageAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {

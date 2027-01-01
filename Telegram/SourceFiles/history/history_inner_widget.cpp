@@ -3150,7 +3150,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 	};
 	const auto addItemActions = [&](
 			HistoryItem *item,
-			HistoryItem *albumPartItem) {
+			HistoryItem *albumPartItem,
+			bool hasDocumentFinderAction = false) {
 		if (!item
 			|| !item->isRegular()
 			|| IsAnchoredEphemeral(item)
@@ -3246,6 +3247,10 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		}
 
 		AyuUi::AddHistoryAction(_menu, item);
+		AyuUi::AddArchiveAndBookmarkActions(
+			_menu,
+			item,
+			hasDocumentFinderAction);
 		AyuUi::AddHideMessageAction(_menu, item);
 		AyuUi::AddUserMessagesAction(_menu, item);
 		AyuUi::AddRepeatMessageAction(_menu, item, HistoryView::Context::History);
@@ -3600,7 +3605,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 				}, &st::menuIconTranslate);
 			}
 		}
-		addItemActions(item, item);
+		addItemActions(item, item, lnkDocument && !selectedState.count);
 		if (!selectedState.count) {
 			if (lnkPhoto) {
 				addPhotoActions(lnkPhoto, item);

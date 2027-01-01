@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/notifications_manager.h"
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
 
@@ -1470,6 +1471,7 @@ void ApplyChannelUpdate(
 	}
 	if (const auto history = channel->owner().historyLoaded(channel)) {
 		if (const auto available = update.vavailable_min_id()) {
+			history->archiveUpTill(available->v);
 			history->clearUpTill(available->v);
 		}
 		const auto folderId = update.vfolder_id().value_or_empty();
@@ -1491,6 +1493,11 @@ void ApplyChannelUpdate(
 				update.vread_inbox_max_id().v,
 				update.vread_outbox_max_id().v);
 		}
+	} else if (const auto available = update.vavailable_min_id()) {
+		AyuArchive::promoteCachedUpTill(
+			&channel->session(),
+			getDialogIdFromPeer(channel),
+			available->v);
 	}
 	if (const auto pinned = update.vpinned_msg_id()) {
 		SetTopPinnedMessageId(channel, pinned->v);

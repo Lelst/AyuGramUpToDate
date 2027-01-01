@@ -95,6 +95,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_dialogs.h"
 
 // AyuGram includes
+#include "ayu/archive/ayu_archive.h"
+#include "ayu/archive/ayu_archive_media.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/features/filters/filters_controller.h"
 #include "ayu/features/message_shot/message_shot.h"
@@ -629,9 +631,16 @@ HistoryItem::HistoryItem(
 			|| (checked == MediaCheckResult::Good
 				&& media
 				&& ShowTtlMediaAsExpired(this, *media))) {
-		createServiceFromMtp(data);
-		setReactions(data.vreactions());
-		applyTTL(data);
+		if (AyuArchiveMedia::hasRestorableExpiredMedia(this)) {
+			createComponents(data);
+			AyuArchiveMedia::restoreExpiredMedia(this, data);
+			setReactions(data.vreactions());
+			applyTTL(data);
+		} else {
+			createServiceFromMtp(data);
+			setReactions(data.vreactions());
+			applyTTL(data);
+		}
 	} else if (checked == MediaCheckResult::HasStoryMention) {
 		setMedia(*data.vmedia());
 		createServiceFromMtp(data);
@@ -651,6 +660,15 @@ HistoryItem::HistoryItem(
 						? HistoryServiceSelfDestruct::Type::Photo
 						: HistoryServiceSelfDestruct::Type::Video),
 					TimeId(media->ttlSeconds()));
+			}
+			if (media->ttlSeconds() > 0) {
+				const auto session = &history->session();
+				const auto itemId = fullId();
+				crl::on_main(session, [session, itemId] {
+					if (const auto item = session->data().message(itemId)) {
+						AyuArchive::archiveTtlMedia(item);
+					}
+				});
 			}
 		}
 		if (const auto richMessage = data.vrich_message()) {
@@ -689,6 +707,9 @@ HistoryItem::HistoryItem(
 		if (const auto check = FromMTP(this, data.vfactcheck())) {
 			AddComponents(HistoryMessageFactcheck::Bit());
 			Get<HistoryMessageFactcheck>()->data = check;
+		}
+		if (IsServerMsgId(id)) {
+			AyuArchive::cacheMessageSnapshot(this);
 		}
 	}
 
@@ -1997,6 +2018,10 @@ void HistoryItem::markMediaAndMentionRead() {
 		}
 	}
 
+	if (_media && _media->ttlSeconds() > 0) {
+		AyuArchive::archiveTtlMedia(this);
+	}
+
 	if (isBurnt()) {
 		_history->owner().notifyItemDataChange(this);
 	}
@@ -2556,6 +2581,9 @@ void HistoryItem::applyEdition(HistoryMessageEdition &&edition) {
 			? CreateMedia(this, *edition.mtpMedia)
 			: nullptr;
 	} else {
+		if (_media && _media->ttlSeconds() > 0) {
+			AyuArchive::archiveTtlMedia(this);
+		}
 		removeFromSharedMediaIndex();
 		if (mediaCheck == MediaCheckResult::Unsupported) {
 			_media = nullptr;
@@ -3007,6 +3035,9 @@ void HistoryItem::applySentMessage(const MTPDmessage &data) {
 	_history->owner().notifyItemDataChange(this);
 	_history->owner().requestItemTextRefresh(this);
 	_history->owner().updateDependentMessages(this);
+	if (IsServerMsgId(id)) {
+		AyuArchive::cacheMessageSnapshot(this);
+	}
 }
 
 void HistoryItem::updateSentContent(const MTPDmessage &data) {
@@ -3060,6 +3091,9 @@ void HistoryItem::applySentMessage(
 		applyTTL(data.vdate().v + period->v);
 	} else {
 		applyTTL(0);
+	}
+	if (IsServerMsgId(id)) {
+		AyuArchive::cacheMessageSnapshot(this);
 	}
 }
 
@@ -3203,6 +3237,7 @@ void HistoryItem::clearMediaAsExpired() {
 	if (!media || !media->ttlSeconds()) {
 		return;
 	}
+	AyuArchive::archiveTtlMedia(this);
 	const auto &settings = AyuSettings::getInstance();
 	if (settings.saveDeletedMessages() && isIncomingUnreadMedia()) {
 		return;
@@ -4521,6 +4556,59 @@ void HistoryItem::setDeleted() {
 
 bool HistoryItem::isDeleted() const {
 	return _deleted;
+}
+
+void HistoryItem::setDeletedAt(TimeId date) {
+	_deletedAt = date;
+}
+
+TimeId HistoryItem::deletedAt() const {
+	return _deletedAt;
+}
+
+bool HistoryItem::isRestoredFromArchive() const {
+	return _restoredFromArchive;
+}
+
+void HistoryItem::applyArchivedMedia(
+		std::unique_ptr<Data::Media> media,
+		const TextWithEntities &caption,
+		const QString &hint) {
+	_media = std::move(media);
+	_isServiceMessage = false;
+	_restoredFromArchive = true;
+	setText(caption);
+	if (!hint.isEmpty()) {
+		setAyuHint(hint);
+	}
+}
+
+void HistoryItem::clearArchivedMedia() {
+	if (!_restoredFromArchive || _deleted) {
+		return;
+	}
+	_restoredFromArchive = false;
+	const auto wasServiceMessage = _isServiceMessage;
+	auto text = tr::lng_message_empty(tr::now, tr::marked);
+	if (const auto media = this->media()) {
+		if (const auto document = media->document()) {
+			document->clearLocalCache();
+			text = (document->isVideoFile()
+				? tr::lng_ttl_video_expired
+				: document->isVoiceMessage()
+				? tr::lng_ttl_voice_expired
+				: document->isVideoMessage()
+				? tr::lng_ttl_round_expired
+				: tr::lng_message_empty)(tr::now, tr::marked);
+		} else if (const auto photo = media->photo()) {
+			photo->clearLocalCache();
+			text = tr::lng_ttl_photo_expired(tr::now, tr::marked);
+		}
+	}
+	applyEditionToHistoryCleared();
+	_isServiceMessage = wasServiceMessage;
+	updateServiceText({ std::move(text) });
+	_flags |= MessageFlag::ReactionsAllowed;
 }
 
 bool HistoryItem::isBurnt() const {
