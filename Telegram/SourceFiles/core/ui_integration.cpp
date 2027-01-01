@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QLocale>
 
 // AyuGram includes
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_url_handlers.h"
 #include "ayu/features/streamer_mode/streamer_mode.h"
@@ -367,14 +368,16 @@ std::shared_ptr<ClickHandler> UiIntegration::createLinkHandler(
 	const auto my = std::any_cast<Core::TextContextDetails>(&context.other);
 	switch (data.type) {
 	case EntityType::Url:
-		if (data.data.startsWith(u"internal:"_q, Qt::CaseInsensitive)) {
+		if (data.data.isEmpty()
+			|| data.data.startsWith(u"internal:"_q, Qt::CaseInsensitive)) {
 			return nullptr;
+		} else if (UrlClickHandler::IsSuspicious(data.data)
+			|| SchemeRequiresConfirmation(data.data)) {
+			return std::make_shared<HiddenUrlClickHandler>(data.data);
 		}
-		return (!data.data.isEmpty()
-			&& (UrlClickHandler::IsSuspicious(data.data)
-				|| SchemeRequiresConfirmation(data.data)))
-			? std::make_shared<HiddenUrlClickHandler>(data.data)
-			: Integration::createLinkHandler(data, context);
+		return std::make_shared<CleanUrlClickHandler>(
+			data.data,
+			data.shown == EntityLinkShown::Full);
 
 	case EntityType::CustomUrl:
 		return !data.data.isEmpty()
@@ -468,9 +471,10 @@ bool UiIntegration::handleUrlClick(
 		const QVariant &context) {
 	// Only our own token may be added below, never one that came with it,
 	// unless the url itself was given to us by the server for this login.
-	const auto url = context.value<ClickHandlerContext>().keepWebAuthTokens
+	const auto stripped = context.value<ClickHandlerContext>().keepWebAuthTokens
 		? original
 		: UrlWithoutWebAuthTokens(original);
+	const auto url = AyuLocalExtras::CleanTrackingUrl(stripped);
 	const auto local = Core::TryConvertUrlToLocal(url);
 	if (Core::InternalPassportOrOAuthLink(local)) {
 		return true;

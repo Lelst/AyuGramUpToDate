@@ -13,7 +13,9 @@
 #include "rpl/variable.h"
 
 #include <map>
+#include <string>
 #include <unordered_set>
+#include <vector>
 
 namespace Main {
 class Session;
@@ -344,12 +346,17 @@ public:
 	[[nodiscard]] bool showGhostToggleInDrawer() const { return _showGhostToggleInDrawer.current(); }
 	[[nodiscard]] bool showStreamerToggleInDrawer() const { return _showStreamerToggleInDrawer.current(); }
 	[[nodiscard]] bool showClearArchiveInDrawer() const { return _showClearArchiveInDrawer.current(); }
+	[[nodiscard]] bool showLocalBookmarksInDrawer() const { return _showLocalBookmarksInDrawer.current(); }
+	[[nodiscard]] std::vector<std::string> drawerButtonsOrder() const { return _drawerButtonsOrder.current(); }
 	[[nodiscard]] bool showEditHistoryDiff() const { return _showEditHistoryDiff.current(); }
 	[[nodiscard]] bool archivePrivateChats() const { return _archivePrivateChats.current(); }
 	[[nodiscard]] bool archiveGroups() const { return _archiveGroups.current(); }
 	[[nodiscard]] bool archiveChannels() const { return _archiveChannels.current(); }
 	[[nodiscard]] bool archiveViewOnceMedia() const { return _archiveViewOnceMedia.current(); }
 	[[nodiscard]] bool showArchiveFinderActions() const { return _showArchiveFinderActions.current(); }
+	[[nodiscard]] bool enableLocalNotes() const { return _enableLocalNotes.current(); }
+	[[nodiscard]] bool enableLocalBookmarks() const { return _enableLocalBookmarks.current(); }
+	[[nodiscard]] bool stripUrlTrackingParams() const { return _stripUrlTrackingParams.current(); }
 	[[nodiscard]] bool showGhostToggleInTray() const { return _showGhostToggleInTray.current(); }
 	[[nodiscard]] bool showStreamerToggleInTray() const { return _showStreamerToggleInTray.current(); }
 	[[nodiscard]] const QString &monoFont() const { return _monoFont.current(); }
@@ -444,12 +451,17 @@ public:
 	void setShowGhostToggleInDrawer(bool val);
 	void setShowStreamerToggleInDrawer(bool val);
 	void setShowClearArchiveInDrawer(bool val);
+	void setShowLocalBookmarksInDrawer(bool val);
+	void setDrawerButtonsOrder(std::vector<std::string> val);
 	void setShowEditHistoryDiff(bool val);
 	void setArchivePrivateChats(bool val);
 	void setArchiveGroups(bool val);
 	void setArchiveChannels(bool val);
 	void setArchiveViewOnceMedia(bool val);
 	void setShowArchiveFinderActions(bool val);
+	void setEnableLocalNotes(bool val);
+	void setEnableLocalBookmarks(bool val);
+	void setStripUrlTrackingParams(bool val);
 	void setShowGhostToggleInTray(bool val);
 	void setShowStreamerToggleInTray(bool val);
 	void setMonoFont(const QString &val);
@@ -613,6 +625,10 @@ public:
 	[[nodiscard]] rpl::producer<bool> showStreamerToggleInDrawerChanges() const { return _showStreamerToggleInDrawer.changes(); }
 	[[nodiscard]] rpl::producer<bool> showClearArchiveInDrawerValue() const { return _showClearArchiveInDrawer.value(); }
 	[[nodiscard]] rpl::producer<bool> showClearArchiveInDrawerChanges() const { return _showClearArchiveInDrawer.changes(); }
+	[[nodiscard]] rpl::producer<bool> showLocalBookmarksInDrawerValue() const { return _showLocalBookmarksInDrawer.value(); }
+	[[nodiscard]] rpl::producer<bool> showLocalBookmarksInDrawerChanges() const { return _showLocalBookmarksInDrawer.changes(); }
+	[[nodiscard]] rpl::producer<std::vector<std::string>> drawerButtonsOrderValue() const { return _drawerButtonsOrder.value(); }
+	[[nodiscard]] rpl::producer<std::vector<std::string>> drawerButtonsOrderChanges() const { return _drawerButtonsOrder.changes(); }
 	[[nodiscard]] rpl::producer<bool> showEditHistoryDiffValue() const { return _showEditHistoryDiff.value(); }
 	[[nodiscard]] rpl::producer<bool> showEditHistoryDiffChanges() const { return _showEditHistoryDiff.changes(); }
 	[[nodiscard]] rpl::producer<bool> archivePrivateChatsValue() const { return _archivePrivateChats.value(); }
@@ -625,6 +641,12 @@ public:
 	[[nodiscard]] rpl::producer<bool> archiveViewOnceMediaChanges() const { return _archiveViewOnceMedia.changes(); }
 	[[nodiscard]] rpl::producer<bool> showArchiveFinderActionsValue() const { return _showArchiveFinderActions.value(); }
 	[[nodiscard]] rpl::producer<bool> showArchiveFinderActionsChanges() const { return _showArchiveFinderActions.changes(); }
+	[[nodiscard]] rpl::producer<bool> enableLocalNotesValue() const { return _enableLocalNotes.value(); }
+	[[nodiscard]] rpl::producer<bool> enableLocalNotesChanges() const { return _enableLocalNotes.changes(); }
+	[[nodiscard]] rpl::producer<bool> enableLocalBookmarksValue() const { return _enableLocalBookmarks.value(); }
+	[[nodiscard]] rpl::producer<bool> enableLocalBookmarksChanges() const { return _enableLocalBookmarks.changes(); }
+	[[nodiscard]] rpl::producer<bool> stripUrlTrackingParamsValue() const { return _stripUrlTrackingParams.value(); }
+	[[nodiscard]] rpl::producer<bool> stripUrlTrackingParamsChanges() const { return _stripUrlTrackingParams.changes(); }
 	[[nodiscard]] rpl::producer<bool> showGhostToggleInTrayValue() const { return _showGhostToggleInTray.value(); }
 	[[nodiscard]] rpl::producer<bool> showGhostToggleInTrayChanges() const { return _showGhostToggleInTray.changes(); }
 	[[nodiscard]] rpl::producer<bool> showStreamerToggleInTrayValue() const { return _showStreamerToggleInTray.value(); }
@@ -752,12 +774,17 @@ private:
 	rpl::variable<bool> _showGhostToggleInDrawer = true;
 	rpl::variable<bool> _showStreamerToggleInDrawer = false;
 	rpl::variable<bool> _showClearArchiveInDrawer = true;
+	rpl::variable<bool> _showLocalBookmarksInDrawer = true;
+	rpl::variable<std::vector<std::string>> _drawerButtonsOrder;
 	rpl::variable<bool> _showEditHistoryDiff = true;
 	rpl::variable<bool> _archivePrivateChats = true;
 	rpl::variable<bool> _archiveGroups = true;
 	rpl::variable<bool> _archiveChannels = true;
 	rpl::variable<bool> _archiveViewOnceMedia = true;
 	rpl::variable<bool> _showArchiveFinderActions = true;
+	rpl::variable<bool> _enableLocalNotes = true;
+	rpl::variable<bool> _enableLocalBookmarks = true;
+	rpl::variable<bool> _stripUrlTrackingParams = true;
 	rpl::variable<bool> _showGhostToggleInTray = true;
 	rpl::variable<bool> _showStreamerToggleInTray = false;
 	rpl::variable<bool> _hidePremiumStatuses = false;

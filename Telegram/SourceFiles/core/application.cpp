@@ -123,6 +123,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/archive/ayu_archive.h"
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_infra.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/features/streamer_mode/streamer_mode.h"
@@ -305,6 +306,7 @@ Application::~Application() {
 	closeAdditionalWindows();
 
 	AyuArchive::shutdown();
+	AyuLocalExtras::shutdown();
 	_private->proxyRotation = nullptr;
 	_domain->finish();
 	MTP::WebProxy::Transport::Shutdown();

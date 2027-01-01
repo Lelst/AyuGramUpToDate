@@ -36,6 +36,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <array>
 
+// AyuGram includes
+#include "ayu/archive/ayu_local_extras.h"
+
 bool filedialogGetSaveFile(
 		QPointer<QWidget> parent,
 		QString &file,
@@ -198,7 +201,8 @@ void ShowUnsupportedUrl() {
 }
 
 void OpenUrl(const QString &url) {
-	OpenUrlWithOwnAutoLogin(UrlWithoutWebAuthTokens(url));
+	OpenUrlWithOwnAutoLogin(
+		AyuLocalExtras::CleanTrackingUrl(UrlWithoutWebAuthTokens(url)));
 }
 
 void OpenUrlWithOwnAutoLogin(const QString &url) {

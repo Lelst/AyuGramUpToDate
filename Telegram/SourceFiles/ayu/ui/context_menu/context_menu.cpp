@@ -9,6 +9,7 @@
 #include "api/api_sending.h"
 #include "apiwrap.h"
 #include "ayu/archive/ayu_archive.h"
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/filters/filters_controller.h"
 #include "ayu/features/forward/ayu_forward.h"
@@ -289,7 +290,8 @@ void AddAyuGramActions(
 	const auto showFilters = settings.filtersEnabled()
 		&& (!user || user->isBot());
 	const auto saveDeletedMessages = settings.saveDeletedMessages();
-	if (!showFilters && !saveDeletedMessages) {
+	const auto enableLocalNotes = settings.enableLocalNotes();
+	if (!showFilters && !saveDeletedMessages && !enableLocalNotes) {
 		return;
 	}
 
@@ -329,6 +331,24 @@ void AddAyuGramActions(
 						? &st::menuIconCaptionHide
 						: &st::menuIconCaptionShow));
 			}
+			if (enableLocalNotes) {
+				const auto userId = ID(
+					sessionController->session().userId().bare
+					& PeerId::kChatTypeMask);
+				const auto hasNote = !AyuLocalExtras::getPeerNote(
+					userId,
+					getDialogIdFromPeer(peerData)).isEmpty();
+				addAction(
+					(hasNote
+						? tr::ayu_LocalNoteEditMenu(tr::now)
+						: tr::ayu_LocalNoteAddMenu(tr::now)),
+					[=] {
+						AyuLocalExtras::ShowPeerNoteBox(
+							sessionController,
+							peerData);
+					},
+					&st::menuIconEdit);
+			}
 			if (saveDeletedMessages) {
 				addAction(tr::ayu_ViewDeletedMenuText(tr::now), [=] {
 					const auto window
@@ -341,7 +361,9 @@ void AddAyuGramActions(
 								topicId));
 					}
 				}, &st::menuIconArchive);
-				if (showFilters || filteredToggleShown.has_value()) {
+				if (showFilters
+					|| filteredToggleShown.has_value()
+					|| enableLocalNotes) {
 					addAction({ .isSeparator = true });
 				}
 				addAction({
@@ -605,9 +627,31 @@ void AddArchiveAndBookmarkActions(
 	}
 	const auto &settings = AyuSettings::getInstance();
 	const auto history = item->history();
+	const auto owner = &history->owner();
+	const auto itemId = item->fullId();
 	const auto userId = ID(
 		history->session().userId().bare & PeerId::kChatTypeMask);
 	const auto dialogId = getDialogIdFromPeer(history->peer);
+
+	if (settings.enableLocalBookmarks() && item->isRegular()) {
+		const auto bookmarked = AyuLocalExtras::isBookmarked(item);
+		menu->addAction(
+			(bookmarked
+				? tr::ayu_LocalBookmarkRemove(tr::now)
+				: tr::ayu_LocalBookmarkAdd(tr::now)),
+			[=] {
+				if (const auto found = owner->message(itemId)) {
+					if (const auto added = AyuLocalExtras::toggleBookmark(found)) {
+						if (const auto window = owner->session().tryResolveWindow()) {
+							window->showToast(*added
+								? tr::ayu_LocalBookmarkAddedToast(tr::now)
+								: tr::ayu_LocalBookmarkRemovedToast(tr::now));
+						}
+					}
+				}
+			},
+			&st::menuIconFave);
+	}
 
 	if (settings.showArchiveFinderActions()) {
 		const auto archivedPath = AyuArchive::getArchivedMediaAbsolutePath(

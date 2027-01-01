@@ -7,7 +7,7 @@
 #include "ayu/ui/settings/settings_appearance.h"
 
 #include "lang_auto.h"
-#include "api/api_news_feed.h"
+#include "ayu/ui/ayu_drawer_order.h"
 #include "ayu/ui/boxes/font_selector.h"
 #include "ayu/ui/components/avatar_corners_preview.h"
 #include "ayu/ui/components/icon_picker.h"
@@ -17,7 +17,6 @@
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_ui_settings.h"
 #include "inline_bots/bot_attach_web_view.h"
-#include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
@@ -33,7 +32,6 @@
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
-#include "styles/style_wallet.h"
 
 namespace Settings {
 
@@ -308,98 +306,9 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		});
 	}
 
-	ayu.addSettingToggle({
-		.id = u"ayu/showNewGroupInDrawer"_q,
-		.title = tr::lng_create_group_title(),
-		.getter = &AyuSettings::showNewGroupInDrawer,
-		.setter = &AyuSettings::setShowNewGroupInDrawer,
-		.icon = { &st::menuIconGroups },
-	});
-	ayu.addSettingToggle({
-		.id = u"ayu/showNewChannelInDrawer"_q,
-		.title = tr::lng_create_channel_title(),
-		.getter = &AyuSettings::showNewChannelInDrawer,
-		.setter = &AyuSettings::setShowNewChannelInDrawer,
-		.icon = { &st::menuIconChannel },
-	});
-	ayu.addSettingToggle({
-		.id = u"ayu/showContactsInDrawer"_q,
-		.title = tr::lng_menu_contacts(),
-		.getter = &AyuSettings::showContactsInDrawer,
-		.setter = &AyuSettings::setShowContactsInDrawer,
-		.icon = { &st::menuIconUserShow },
-	});
-	ayu.addSettingToggle({
-		.id = u"ayu/showCallsInDrawer"_q,
-		.title = tr::lng_menu_calls(),
-		.getter = &AyuSettings::showCallsInDrawer,
-		.setter = &AyuSettings::setShowCallsInDrawer,
-		.icon = { &st::menuIconPhone },
-	});
-	ayu.addSettingToggle({
-		.id = u"ayu/showSavedMessagesInDrawer"_q,
-		.title = tr::lng_saved_messages(),
-		.getter = &AyuSettings::showSavedMessagesInDrawer,
-		.setter = &AyuSettings::setShowSavedMessagesInDrawer,
-		.icon = { &st::menuIconSavedMessages },
-	});
-	ayu.addSettingToggle({
-		.id = u"ayu/showLReadToggleInDrawer"_q,
-		.title = tr::ayu_LReadMessages(),
-		.getter = &AyuSettings::showLReadToggleInDrawer,
-		.setter = &AyuSettings::setShowLReadToggleInDrawer,
-		.icon = { &st::ayuLReadMenuIcon },
-	});
-	ayu.addSettingToggle({
-		.id = u"ayu/showSReadToggleInDrawer"_q,
-		.title = tr::ayu_SReadMessages(),
-		.getter = &AyuSettings::showSReadToggleInDrawer,
-		.setter = &AyuSettings::setShowSReadToggleInDrawer,
-		.icon = { &st::ayuSReadMenuIcon },
-	});
-	if (controller && controller->session().appConfig().walletAvailable()) {
-		ayu.addSettingToggle({
-			.id = u"ayu/showMoneyInDrawer"_q,
-			.title = tr::lng_wallet_menu(),
-			.getter = &AyuSettings::showMoneyInDrawer,
-			.setter = &AyuSettings::setShowMoneyInDrawer,
-			.icon = { &st::walletMenuIcon },
-		});
-	}
-	if (controller && Api::NewsAvailable(&controller->session())) {
-		ayu.addSettingToggle({
-			.id = u"ayu/showNewsInDrawer"_q,
-			.title = tr::lng_menu_news(),
-			.getter = &AyuSettings::showNewsInDrawer,
-			.setter = &AyuSettings::setShowNewsInDrawer,
-			.icon = { &st::menuIconNews },
-		});
-	}
-	ayu.addSettingToggle({
-		.id = u"ayu/showNightModeToggleInDrawer"_q,
-		.title = tr::lng_menu_night_mode(),
-		.getter = &AyuSettings::showNightModeToggleInDrawer,
-		.setter = &AyuSettings::setShowNightModeToggleInDrawer,
-		.icon = { &st::menuIconNightMode },
-	});
-	ayu.addSettingToggle({
-		.id = u"ayu/showGhostToggleInDrawer"_q,
-		.title = tr::ayu_GhostModeToggle(),
-		.getter = &AyuSettings::showGhostToggleInDrawer,
-		.setter = &AyuSettings::setShowGhostToggleInDrawer,
-		.icon = { &st::ayuGhostIcon },
-	});
-
-#if defined Q_OS_WIN || defined Q_OS_MAC
-	ayu.addSettingToggle({
-		.id = u"ayu/showStreamerToggleInDrawer"_q,
-		.title = tr::ayu_StreamerModeToggle(),
-		.getter = &AyuSettings::showStreamerToggleInDrawer,
-		.setter = &AyuSettings::setShowStreamerToggleInDrawer,
-		.icon = { &st::ayuStreamerModeMenuIcon },
-	});
-#endif // Q_OS_WIN || Q_OS_MAC
-
+	AyuDrawerOrder::BuildDraggableDrawerList(builder);
+	builder.addSkip();
+	builder.addDividerText(tr::ayu_DrawerOrderHint());
 	builder.addSkip();
 }
 

@@ -128,6 +128,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QScreen>
 
 // AyuGram includes
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/features/forward/ayu_forward.h"
 #include "ayu/ui/context_menu/context_menu.h"
@@ -1455,7 +1456,8 @@ void AddCopyLinkAction(
 	if (action.isEmpty()) {
 		return;
 	}
-	const auto text = link->copyToClipboardText();
+	const auto text = AyuLocalExtras::CleanTrackingUrl(
+		link->copyToClipboardText());
 	menu->addAction(
 		action,
 		[=] { QGuiApplication::clipboard()->setText(text); },

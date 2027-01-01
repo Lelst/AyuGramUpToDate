@@ -145,6 +145,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtWidgets/QApplication>
 
 // AyuGram includes
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/features/filters/filters_cache_controller.h"
 #include "ayu/ui/context_menu/context_menu.h"
@@ -3908,7 +3909,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		if (!actionText.isEmpty()) {
 			_menu->addAction(
 				actionText,
-				[text = link->copyToClipboardText()] {
+				[text = AyuLocalExtras::CleanTrackingUrl(
+					link->copyToClipboardText())] {
 					QGuiApplication::clipboard()->setText(text);
 				},
 				&st::menuIconCopy);

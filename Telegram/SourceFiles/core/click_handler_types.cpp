@@ -56,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QLocale>
 
 // AyuGram includes
+#include "ayu/archive/ayu_local_extras.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_url_handlers.h"
 
@@ -453,16 +454,25 @@ QString UrlWithoutWebAuthTokens(const QString &url) {
 	return QString::fromUtf8(parsed.toEncoded());
 }
 
+QString CleanUrlClickHandler::copyToClipboardText() const {
+	return AyuLocalExtras::CleanTrackingUrl(
+		UrlClickHandler::copyToClipboardText());
+}
+
+QString CleanUrlClickHandler::dragText() const {
+	return AyuLocalExtras::CleanTrackingUrl(UrlClickHandler::dragText());
+}
+
 QString HiddenUrlClickHandler::copyToClipboardText() const {
 	const auto original = originalUrl();
 	const auto originalExternal = UrlClickHandler::ExternalUrlFromInternalUrl(
 		original);
 	if (!originalExternal.isEmpty()) {
-		return originalExternal;
+		return AyuLocalExtras::CleanTrackingUrl(originalExternal);
 	}
 	const auto value = url();
 	const auto external = UrlClickHandler::ExternalUrlFromInternalUrl(value);
-	return external.isEmpty() ? value : external;
+	return AyuLocalExtras::CleanTrackingUrl(external.isEmpty() ? value : external);
 }
 
 QString HiddenUrlClickHandler::copyToClipboardContextItemText() const {
@@ -532,7 +542,7 @@ void HiddenUrlClickHandler::Open(QString url, QVariant context) {
 		auto my = context.value<ClickHandlerContext>();
 		const auto isEmail = UrlClickHandler::IsEmail(url);
 		const auto external = QUrl(url);
-		const auto parsedUrl = external.scheme().isEmpty()
+		auto parsedUrl = external.scheme().isEmpty()
 			? QUrl::fromUserInput(url)
 			: external;
 		if (!isEmail
@@ -548,7 +558,14 @@ void HiddenUrlClickHandler::Open(QString url, QVariant context) {
 			return;
 		}
 		if (!isEmail) {
-			url = QString::fromUtf8(parsedUrl.toEncoded());
+			const auto encoded = QString::fromUtf8(parsedUrl.toEncoded());
+			url = AyuLocalExtras::CleanTrackingUrl(encoded);
+			if (url != encoded) {
+				const auto cleaned = QUrl::fromEncoded(url.toUtf8());
+				if (cleaned.isValid()) {
+					parsedUrl = cleaned;
+				}
+			}
 		}
 		auto openContext = context;
 		const auto forceConfirmation = my.forceExternalUrlConfirmation
