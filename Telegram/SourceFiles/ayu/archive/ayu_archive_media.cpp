@@ -1825,7 +1825,8 @@ void cancelAll() {
 			MTP_int(meta.height),
 			MTPint(),
 			MTPdouble(),
-			MTPstring()));
+			MTPstring(),
+			MTPVideoMessageDisplayMetadata()));
 	} else if (meta.width > 0 && meta.height > 0) {
 		attributes.push_back(MTP_documentAttributeImageSize(
 			MTP_int(meta.width),

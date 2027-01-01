@@ -31,7 +31,6 @@
 #include "styles/style_wallet.h"
 #include "styles/style_widgets.h"
 
-#include <rpl/combine.h>
 #include <QtGui/QPainter>
 
 #include <algorithm>
@@ -375,12 +374,9 @@ void DragHandle::paintEvent(QPaintEvent *e) {
 	return nullptr;
 }
 
-[[nodiscard]] int ComputeToggleWidth(bool materialSwitches) {
+[[nodiscard]] int ComputeToggleWidth() {
 	const auto &toggle = st::settingsButton.toggle;
-	const auto diameter = materialSwitches
-		? toggle.diameter
-		: st::defaultToggleDiameter;
-	return 2 * toggle.border + diameter + toggle.width;
+	return 2 * toggle.border + toggle.diameter + toggle.width;
 }
 
 [[nodiscard]] Ui::ScrollArea *FindEnclosingScrollArea(QWidget *widget) {
@@ -621,15 +617,12 @@ void BuildDraggableDrawerList(Settings::Builder::SectionBuilder &builder) {
 				const auto raw = button.data();
 				const auto handle = Ui::CreateChild<DragHandle>(raw);
 				handle->show();
-				rpl::combine(
-					raw->sizeValue(),
-					settings.materialSwitchesValue()
-				) | rpl::on_next([=](QSize size, bool materialSwitches) {
-					const auto dynamicOffset = st::settingsButton.toggleSkip
-						+ ComputeToggleWidth(materialSwitches)
-						+ gap;
+				const auto toggleColumn = st::settingsButton.toggleSkip
+					+ ComputeToggleWidth();
+				raw->sizeValue(
+				) | rpl::on_next([=](QSize size) {
 					handle->moveToRight(
-						dynamicOffset,
+						toggleColumn + gap,
 						(size.height() - handle->height()) / 2,
 						size.width());
 				}, handle->lifetime());
@@ -654,17 +647,11 @@ void BuildDraggableDrawerList(Settings::Builder::SectionBuilder &builder) {
 					});
 				} else {
 					raw->setCursor(style::cur_sizeall);
-					settings.materialSwitchesValue(
-					) | rpl::on_next([=](bool materialSwitches) {
-						const auto toggleColumn = st::settingsButton.toggleSkip
-							+ ComputeToggleWidth(materialSwitches);
-						raw->setPaddingOverride(style::margins(
-							basePadding.left(),
-							basePadding.top(),
-							toggleColumn + handle->width() + 2 * gap,
-							basePadding.bottom()));
-						raw->update();
-					}, raw->lifetime());
+					raw->setPaddingOverride(style::margins(
+						basePadding.left(),
+						basePadding.top(),
+						toggleColumn + handle->width() + 2 * gap,
+						basePadding.bottom()));
 				}
 
 				if (wctx.highlights && !item->searchId.isEmpty()) {
