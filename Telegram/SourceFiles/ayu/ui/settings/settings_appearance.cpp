@@ -213,6 +213,12 @@ void BuildAppearance(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.getter = &AyuSettings::hidePremiumStatuses,
 		.setter = &AyuSettings::setHidePremiumStatuses,
 	});
+	ayu.addSettingToggle({
+		.id = u"ayu/showMutualContactIndicator"_q,
+		.title = tr::ayu_ShowMutualContactIndicator(),
+		.getter = &AyuSettings::showMutualContactIndicator,
+		.setter = &AyuSettings::setShowMutualContactIndicator,
+	});
 
 	const auto controller = builder.controller();
 	builder.addButton({

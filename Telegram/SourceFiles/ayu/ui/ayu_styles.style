@@ -138,3 +138,5 @@ ayuWidgetRunButton: RoundButton(defaultLightButton) {
 	iconOver: icon{{ "player/player_play", lightButtonFgOver }};
 	iconPosition: point(-2px, 8px);
 }
+
+ayuContactsMutualIndicatorSkip: 5px;

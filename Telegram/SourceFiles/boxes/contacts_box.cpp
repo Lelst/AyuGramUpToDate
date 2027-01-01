@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/qt/qt_key_modifiers.h"
 #include "boxes/peer_list_controllers.h"
 #include "chat_helpers/compose/compose_show.h"
+#include "data/data_changes.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "lang/lang_keys.h"
@@ -18,6 +19,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_common.h" // HighlightArgs.
 #include "ui/boxes/confirm_box.h"
 #include "ui/effects/round_checkbox.h"
+#include "ui/emoji_config.h"
+#include "ui/unread_badge.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_separate_id.h"
@@ -25,14 +28,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_undo_toast.h"
 
 #include "styles/style_boxes.h"
+#include "styles/style_dialogs.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_widgets.h"
 
+#include <algorithm>
+
 #include <QtGui/QPainter>
 
 // AyuGram includes
-#include "styles/style_ayu_icons.h"
+#include "ayu/ayu_settings.h"
+#include "styles/style_ayu_styles.h"
 
 
 namespace {
@@ -53,22 +60,24 @@ public:
 		int y,
 		int outerWidth) override;
 
-	QSize rightActionSize() const override;
-	QMargins rightActionMargins() const override;
-	bool rightActionDisabled() const override;
-	void rightActionPaint(
+	int paintNameIconGetWidth(
 		QPainter &p,
-		int x,
-		int y,
+		Fn<void()> repaint,
+		crl::time now,
+		int nameLeft,
+		int nameTop,
+		int nameWidth,
+		int availableWidth,
 		int outerWidth,
-		bool selected,
-		bool actionSelected) override;
+		bool selected) override;
 
 private:
 	[[nodiscard]] bool isMutualContact() const;
+	[[nodiscard]] bool showMutualIndicator() const;
 
 	const Fn<bool()> _selecting;
 	Ui::RoundCheckbox _check;
+	rpl::lifetime _lifetime;
 
 };
 
@@ -80,6 +89,14 @@ SelectableContactRow::SelectableContactRow(
 , _selecting(std::move(selecting))
 , _check(st::defaultPeerListCheck, [=] { repaint(this); }) {
 	_check.setDisplayInactive(true);
+	user->flagsValue(
+	) | rpl::skip(1) | rpl::filter([](const UserData::Flags::Change &change) {
+		return bool(change.diff & UserDataFlag::MutualContact);
+	}) | rpl::on_next([this, repaint = std::move(repaint)] {
+		if (AyuSettings::getInstance().showMutualContactIndicator()) {
+			repaint(this);
+		}
+	}, _lifetime);
 }
 
 void SelectableContactRow::setSelected(
@@ -103,47 +120,80 @@ void SelectableContactRow::paintUserpicOverlay(
 	_check.paint(p, x + shift, y + shift, outerWidth);
 }
 
-QSize SelectableContactRow::rightActionSize() const {
-	return isMutualContact()
-		? st::ayuContactsMutualIcon.size()
-		: QSize();
-}
-
-QMargins SelectableContactRow::rightActionMargins() const {
-	const auto size = rightActionSize();
-	if (size.isEmpty()) {
-		return QMargins();
-	}
-	const auto right = st::contactsWithStories.item.photoPosition.x();
-	return QMargins(
-		right,
-		(st::contactsWithStories.item.height - size.height()) / 2,
-		right,
-		0);
-}
-
-bool SelectableContactRow::rightActionDisabled() const {
-	return false;
-}
-
-void SelectableContactRow::rightActionPaint(
+int SelectableContactRow::paintNameIconGetWidth(
 		QPainter &p,
-		int x,
-		int y,
+		Fn<void()> repaint,
+		crl::time now,
+		int nameLeft,
+		int nameTop,
+		int nameWidth,
+		int availableWidth,
 		int outerWidth,
-		bool selected,
-		bool actionSelected) {
-	if (!isMutualContact()) {
-		return;
+		bool selected) {
+	const auto paintBadge = [&](int width) {
+		return PeerListRow::paintNameIconGetWidth(
+			p,
+			std::move(repaint),
+			now,
+			nameLeft,
+			nameTop,
+			nameWidth,
+			width,
+			outerWidth,
+			selected);
+	};
+	const auto emoji = showMutualIndicator()
+		? Ui::Emoji::Find(u"\U0001F91D"_q)
+		: nullptr;
+	if (!emoji) {
+		return paintBadge(availableWidth);
 	}
-	(selected || actionSelected
-		? st::ayuContactsMutualIconOver
-		: st::ayuContactsMutualIcon).paint(p, x, y, outerWidth);
+	const auto esize = Ui::Emoji::GetSizeNormal();
+	const auto logicalSize = esize / style::DevicePixelRatio();
+	const auto skip = st::ayuContactsMutualIndicatorSkip;
+	const auto emojiReserved = skip + logicalSize;
+	const auto minBadgeWidth = [&] {
+		if (const auto type = Ui::WarningBadgeType(peer(), false)) {
+			return st::dialogsScamSkip + Ui::TextBadgeSize(*type).width();
+		} else if (peer()->isMonoforum()) {
+			return st::dialogsScamSkip
+				+ Ui::TextBadgeSize(Ui::TextBadgeType::Direct).width();
+		} else if (peer()->isVerified()) {
+			return st::dialogsVerifiedIcon.width();
+		} else if (peer()->isPremium()
+			&& peer()->session().premiumBadgesShown()
+			&& !AyuSettings::getInstance().hidePremiumStatuses()) {
+			return st::dialogsPremiumIcon.icon.width();
+		}
+		return 0;
+	}();
+	if (availableWidth < emojiReserved + minBadgeWidth) {
+		return paintBadge(availableWidth);
+	}
+	const auto badgeWidth = paintBadge(availableWidth - emojiReserved);
+	if (badgeWidth + emojiReserved > availableWidth) {
+		return badgeWidth;
+	}
+	const auto finalNameWidth = std::min(
+		nameWidth,
+		availableWidth - emojiReserved - badgeWidth);
+	const auto left = nameLeft + finalNameWidth + badgeWidth + skip;
+	const auto x = style::RightToLeft()
+		? (outerWidth - left - logicalSize)
+		: left;
+	const auto y = nameTop + (st::semiboldFont->height - logicalSize) / 2;
+	Ui::Emoji::Draw(p, emoji, esize, x, y);
+	return badgeWidth + emojiReserved;
 }
 
 bool SelectableContactRow::isMutualContact() const {
 	const auto user = peer()->asUser();
 	return user && (user->flags() & UserDataFlag::MutualContact);
+}
+
+bool SelectableContactRow::showMutualIndicator() const {
+	return AyuSettings::getInstance().showMutualContactIndicator()
+		&& isMutualContact();
 }
 
 class ContactsListController final
@@ -158,7 +208,6 @@ public:
 
 	void rowClicked(not_null<PeerListRow*> row) override;
 	void rowMiddleClicked(not_null<PeerListRow*> row) override;
-	void rowRightActionClicked(not_null<PeerListRow*> row) override;
 	base::unique_qptr<Ui::PopupMenu> rowContextMenu(
 		QWidget *parent,
 		not_null<PeerListRow*> row) override;
@@ -251,15 +300,6 @@ void ContactsListController::rowClicked(not_null<PeerListRow*> row) {
 
 void ContactsListController::rowMiddleClicked(not_null<PeerListRow*> row) {
 	_wheelClicks.fire(row->peer());
-}
-
-void ContactsListController::rowRightActionClicked(
-		not_null<PeerListRow*> row) {
-	const auto user = row->peer()->asUser();
-	if (user && (user->flags() & UserDataFlag::MutualContact)) {
-		delegate()->peerListUiShow()->showToast(
-			tr::ayu_MutualContactInfo(tr::now));
-	}
 }
 
 base::unique_qptr<Ui::PopupMenu> ContactsListController::rowContextMenu(
@@ -452,6 +492,22 @@ void ContactsListController::deleteSelected() {
 }
 
 void ContactsListController::prepareViewHook() {
+	ContactsBoxController::prepareViewHook();
+
+	AyuSettings::getInstance().showMutualContactIndicatorChanges(
+	) | rpl::on_next([=] {
+		delegate()->peerListRefreshRows();
+	}, lifetime());
+
+	session().changes().peerUpdates(
+		Data::PeerUpdate::Flag::IsContact
+	) | rpl::on_next([=](const Data::PeerUpdate &update) {
+		if (const auto row = delegate()->peerListFindRow(
+				update.peer->id.value)) {
+			delegate()->peerListUpdateRow(row);
+		}
+	}, lifetime());
+
 	session().data().contactRemovalChanges(
 	) | rpl::on_next([=](const std::vector<not_null<UserData*>> &users) {
 		auto selected = _selected;
