@@ -20,13 +20,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QGuiApplication>
 #include <QtGui/QInputMethod>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <limits>
 
 namespace Wallet {
 namespace {
 
 constexpr auto kTinyFiatScale = 15;
 constexpr auto kGramDigits = 9;
+constexpr auto kGramMaxDecimals = 6;
 
 [[nodiscard]] QString FiatDigits(
 		int64 nanoAmount,
@@ -216,13 +220,28 @@ QString TinyAmountFraction(int64 units, int scale, int decimals) {
 }
 
 QString GramMinorPart(int64 amountNano, int decimals) {
-	const auto tiny = TinyAmountFraction(amountNano, kGramDigits, decimals);
+	const auto maxDecimals = std::clamp(
+		std::max(decimals, kGramMaxDecimals),
+		0,
+		kGramDigits);
+	const auto absAmount = (amountNano == std::numeric_limits<int64>::min())
+		? int64(0)
+		: std::abs(amountNano);
+	const auto tiny = TinyAmountFraction(absAmount, kGramDigits, maxDecimals);
 	if (!tiny.isEmpty()) {
 		return QString(QLocale().decimalPoint()) + tiny;
 	}
 	const auto nanos = std::abs(amountNano % Ui::kNanosInOne);
-	return QString(QLocale().decimalPoint())
-		+ u"%1"_q.arg(nanos, kGramDigits, 10, QChar('0')).left(decimals);
+	auto fraction = u"%1"_q
+		.arg(nanos, kGramDigits, 10, QChar('0'))
+		.left(maxDecimals);
+	const auto minDecimals = std::clamp(decimals, 0, maxDecimals);
+	while (fraction.size() > minDecimals && fraction.endsWith(QChar('0'))) {
+		fraction.chop(1);
+	}
+	return fraction.isEmpty()
+		? QString()
+		: (QString(QLocale().decimalPoint()) + fraction);
 }
 
 rpl::producer<FiatRate> FiatRateValue(not_null<Main::Session*> session) {
